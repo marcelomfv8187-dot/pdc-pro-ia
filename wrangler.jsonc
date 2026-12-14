@@ -1,0 +1,10 @@
+{
+  // Nombre de la aplicación en Cloudflare: debe coincidir con el nombre que aparece en el panel
+  "name": "pdc-pro-ia",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2025-09-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // Base de datos: Cloudflare la crea y la enlaza sola en la primera publicación
+  "d1_databases": [{ "binding": "DB" }],
+  "observability": { "enabled": true }
+}
