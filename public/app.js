@@ -239,7 +239,7 @@ async function boot() {
   document.title = `${S.cfg.nombreSistema} – Generador de PDC`;
   if (!S.instalado || !S.token) return renderAuth();
   try {
-    if (S.rol === "admin") await api("/admin/config");
+    if (S.rol === "admin") S.adminYo = await api("/admin/yo");
     else await loadMe();
   } catch { return renderAuth(); }
   route();
@@ -251,7 +251,7 @@ async function loadMe() {
   S.iaLista = r.iaLista;
 }
 function logout(expired) {
-  S.token = ""; S.rol = ""; S.me = null; S.run = []; S.blobs = {}; S.jobsData = {}; S.form = null;
+  S.token = ""; S.rol = ""; S.me = null; S.adminYo = null; S.run = []; S.blobs = {}; S.jobsData = {}; S.form = null;
   localStorage.removeItem("pdc-token"); localStorage.removeItem("pdc-rol");
   location.hash = "";
   renderAuth();
@@ -306,6 +306,7 @@ function renderAuth() {
       S.token = r.token; S.rol = r.rol;
       localStorage.setItem("pdc-token", r.token); localStorage.setItem("pdc-rol", r.rol);
       if (r.rol === "maestro") await loadMe();
+      else S.adminYo = await api("/admin/yo");
       location.hash = r.rol === "admin" ? "#/panel" : "#/generar";
       route();
     } catch (err) {
@@ -329,28 +330,34 @@ const NAV = {
     ["panel", "Panel", ICON.grid],
     ["maestros", "Maestros", ICON.users],
     ["ventas", "Ventas y reportes", ICON.chart],
+    ["admins", "Administradores", ICON.shield],
     ["config", "Configuración", ICON.gear],
   ],
 };
+// Los administradores secundarios no ven Administradores ni Configuración
+function navItems() {
+  if (S.rol !== "admin") return NAV[S.rol];
+  return NAV.admin.filter(([k]) => S.adminYo?.principal || !["admins", "config"].includes(k));
+}
 window.addEventListener("hashchange", () => S.token && route());
 
 function route() {
   if (!S.token) return renderAuth();
-  const items = NAV[S.rol];
+  const items = navItems();
   let v = (location.hash.replace(/^#\/?/, "") || items[0][0]).split("?")[0];
   if (!items.find((x) => x[0] === v)) v = items[0][0];
   S.view = v;
   shell();
-  const fn = { generar: vGenerar, "mis-pdc": vMisPdc, formatos: vFormatos, cuenta: vCuenta, panel: vPanel, maestros: vMaestros, ventas: vVentas, config: vConfig }[v];
+  const fn = { generar: vGenerar, "mis-pdc": vMisPdc, formatos: vFormatos, cuenta: vCuenta, panel: vPanel, maestros: vMaestros, ventas: vVentas, admins: vAdmins, config: vConfig }[v];
   fn();
   window.scrollTo(0, 0);
 }
 
 function shell() {
-  const items = NAV[S.rol];
+  const items = navItems();
   const title = items.find((x) => x[0] === S.view)?.[1] || "";
-  const name = S.rol === "admin" ? "Administrador" : S.me?.nombre || "";
-  const sub = S.rol === "admin" ? "Acceso total" : "@" + (S.me?.username || "");
+  const name = S.rol === "admin" ? S.adminYo?.nombre || "Administrador" : S.me?.nombre || "";
+  const sub = S.rol === "admin" ? (S.adminYo?.principal ? "Administrador principal" : "@" + (S.adminYo?.usuario || "")) : "@" + (S.me?.username || "");
   const credit = S.rol === "maestro" ? `<span class="credit-pill" title="Créditos disponibles"><span class="cp-ico">${ICON.coin}</span><span id="creditCount">${S.me?.creditos ?? 0}</span> créditos</span>` : `<span class="badge brand">${ICON.shield.replace("<svg", '<svg width="14" height="14"')} Administrador</span>`;
   $("#app").innerHTML = `
   <div class="shell">
@@ -449,6 +456,7 @@ function newForm() {
     contenidos: {},
     enfoque: "",
     showCont: false,
+    tiempos: {},
   };
 }
 
@@ -505,6 +513,7 @@ function renderGenerar() {
       <div><div class="row between wrap" style="margin-bottom:8px"><div class="small muted" style="font-weight:650">Trimestre(s)</div>
         <div class="row"><button class="btn sm ghost" data-act="triAll">Los 3 trimestres</button></div></div>
         <div class="grid g3">${[1, 2, 3].map((t) => `<button class="pick-card ${F.trimestres.includes(t) ? "on" : ""}" data-act="tri" data-v="${t}"><div class="pc-top"><b>${TRIM[t]}</b><span class="radio"></span></div><small>${esc((meses[t] || []).join(" · "))}</small><small class="faint">3 planes mensuales · 1 crédito por curso</small></button>`).join("")}</div></div>
+      <div id="tiemposBox"></div>
       <label class="f" style="max-width:260px">Semanas por plan mensual<select class="input" data-f="semanas">${[2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(F.semanas) === n ? "selected" : ""}>${n} semanas</option>`).join("")}</select></label>
     </div>
   </section>
@@ -514,7 +523,7 @@ function renderGenerar() {
     <div class="card-head"><div class="row"><span class="step-num">3</span><div><h3>Formato del PDC</h3><p class="small muted">Usa el formato oficial o sube el formato que pide tu U.E. (Word o PDF).</p></div></div></div>
     <div class="card-body col">
       <div class="grid g2">
-        <button class="pick-card ${!F.formatoId ? "on" : ""}" data-act="fmtSel" data-v=""><div class="pc-top"><b>Formato oficial</b><span class="radio"></span></div><small>Datos referenciales, PSP, perfil de salida, objetivo, contenidos por semana, momentos del proceso formativo, recursos, periodos, criterios (Ser–Saber–Hacer), producto y firmas.</small></button>
+        <button class="pick-card ${!F.formatoId ? "on" : ""}" data-act="fmtSel" data-v=""><div class="pc-top"><b>Formato oficial</b><span class="radio"></span></div><small>Formato del Ministerio: datos referenciales, objetivo holístico de nivel, objetivo de aprendizaje, contenidos, momentos del proceso de aprendizaje por semana, recursos, periodos, criterios (Ser–Saber–Hacer), adaptaciones y firmas.</small></button>
         ${S.formatos.map((f) => `<button class="pick-card ${F.formatoId === f.id ? "on" : ""}" data-act="fmtSel" data-v="${f.id}"><div class="pc-top"><b>${esc(f.nombre)}</b><span class="radio"></span></div><small>${(f.schema.bloques || []).length} secciones · ${(f.schema.datos || []).length} datos referenciales${f.estilo?.imagenes ? " · con logos" : ""}</small><small class="faint">Subido el ${fmtDate(f.creado)}</small></button>`).join("")}
       </div>
       <div class="dropzone" data-act="pickFile" id="dz">${ICON.upload}<div style="font-weight:700;margin-top:6px">Subir mi formato de PDC</div><div class="small muted">Arrastra o toca para elegir un archivo Word (.docx) o PDF. La IA reconocerá sus secciones y columnas.</div></div>
@@ -548,6 +557,7 @@ function renderGenerar() {
   <div class="cost-bar" id="costBar"></div>
   </div>`;
   renderContBox();
+  renderTiempos();
   updateCost();
   bindGenerar();
   if (S.run.length) showResultados(false);
@@ -563,6 +573,23 @@ function renderContBox() {
   box.innerHTML = `
     ${combos.length ? combos.map(([c, t]) => `<label class="f"><span>Contenidos de ${esc(c)} – ${TRIM[t]} <span class="faint" style="font-weight:500">(uno por línea)</span></span><textarea class="input" rows="3" data-cont="${esc(c)}|${t}" placeholder="Ej.:\nEl movimiento rectilíneo uniforme\nVelocidad y rapidez">${esc(F.contenidos[c + "|" + t] || "")}</textarea></label>`).join("") : `<div class="small muted">Elige cursos y trimestres para escribir sus contenidos.</div>`}
     <label class="f">Indicaciones adicionales para la IA<textarea class="input" rows="2" data-f="enfoque" placeholder="Ej.: incluir uso de la huerta escolar, trabajo con material reciclado, ejemplos de Cobija">${esc(F.enfoque)}</textarea></label>`;
+}
+function tiempoDe(t, i) {
+  const k = `${t}|${i}`;
+  if (S.form.tiempos[k] !== undefined) return S.form.tiempos[k];
+  return ((S.cfg.tiempos || {})[t] || [])[i] || "";
+}
+function renderTiempos() {
+  const box = $("#tiemposBox");
+  if (!box || !S.form) return;
+  const tris = [...S.form.trimestres].sort();
+  box.innerHTML = tris.length ? `<div class="small muted" style="font-weight:650;margin-bottom:8px">Tiempo de cada plan mensual <span class="faint" style="font-weight:500">(aparece en «Tiempo» de los datos referenciales)</span></div>
+    <div class="col" style="gap:10px">${tris.map((t) => `<div class="grid g3">${[0, 1, 2].map((i) => `<label class="f">${TRIM[t]} – ${esc((S.cfg.meses?.[t] || [])[i] || "Mes " + (i + 1))}<input class="input" data-tiempo="${t}|${i}" value="${esc(tiempoDe(t, i))}" placeholder="Del __ de ____ al __ de ____" /></label>`).join("")}</div>`).join("")}</div>` : "";
+}
+function tiemposParams() {
+  const out = {};
+  for (const t of S.form.trimestres) for (const i of [0, 1, 2]) out[`${t}|${i}`] = tiempoDe(t, i);
+  return out;
 }
 function costN() { return S.form ? S.form.cursos.length * S.form.trimestres.length : 0; }
 function updateCost() {
@@ -593,6 +620,7 @@ function bindGenerar() {
         renderGenerarKeepScroll();
       }
     } else if (el.dataset.cont) S.form.contenidos[el.dataset.cont] = el.value;
+    else if (el.dataset.tiempo) S.form.tiempos[el.dataset.tiempo] = el.value;
   });
   // Subida de formato
   const dz = $("#dz"), fi = $("#fileFmt");
@@ -604,8 +632,8 @@ function bindGenerar() {
 function renderGenerarKeepScroll() { const y = window.scrollY; renderGenerar(); window.scrollTo(0, y); }
 ACT.nivel = (el) => { S.form.nivel = el.dataset.v; S.form.area = ""; S.form.campo = ""; S.form.cursos = []; renderGenerarKeepScroll(); };
 ACT.curso = (el) => { const c = el.dataset.v, a = S.form.cursos; a.includes(c) ? a.splice(a.indexOf(c), 1) : a.push(c); el.classList.toggle("on"); renderContBox(); updateCost(); };
-ACT.tri = (el) => { const t = Number(el.dataset.v), a = S.form.trimestres; a.includes(t) ? a.splice(a.indexOf(t), 1) : a.push(t); el.classList.toggle("on"); renderContBox(); updateCost(); };
-ACT.triAll = () => { S.form.trimestres = S.form.trimestres.length === 3 ? [] : [1, 2, 3]; $$('[data-act="tri"]').forEach((b) => b.classList.toggle("on", S.form.trimestres.includes(Number(b.dataset.v)))); renderContBox(); updateCost(); };
+ACT.tri = (el) => { const t = Number(el.dataset.v), a = S.form.trimestres; a.includes(t) ? a.splice(a.indexOf(t), 1) : a.push(t); el.classList.toggle("on"); renderContBox(); renderTiempos(); updateCost(); };
+ACT.triAll = () => { S.form.trimestres = S.form.trimestres.length === 3 ? [] : [1, 2, 3]; $$('[data-act="tri"]').forEach((b) => b.classList.toggle("on", S.form.trimestres.includes(Number(b.dataset.v)))); renderContBox(); renderTiempos(); updateCost(); };
 ACT.tog = (el) => { const k = el.dataset.v; S.form[k] = !S.form[k]; renderGenerarKeepScroll(); };
 ACT.nee = (el) => { const n = el.dataset.v, a = S.form.nee; a.includes(n) ? a.splice(a.indexOf(n), 1) : a.push(n); el.classList.toggle("on"); };
 ACT.fmtSel = (el) => { S.form.formatoId = el.dataset.v; $$('[data-act="fmtSel"]').forEach((b) => b.classList.toggle("on", b === el)); };
@@ -734,7 +762,7 @@ ACT.generar = async () => {
     nivel: F.nivel, area, campo: F.campo || (AREAS[F.nivel].find((a) => a[0] === F.area) || [])[1] || "",
     cursos: F.cursos, trimestres: F.trimestres, semanas: Number(F.semanas) || 4,
     formatoId: F.formatoId || "", ac: F.ac, acs: F.acs, nee: F.ac || F.acs ? F.nee : [], neeDetalle: F.ac || F.acs ? F.neeDetalle : "",
-    psp: F.psp.trim(), contenidos, enfoque: F.enfoque.trim(), datos: { ...F.datos, psp: F.psp.trim() },
+    psp: F.psp.trim(), contenidos, enfoque: F.enfoque.trim(), datos: { ...F.datos, psp: F.psp.trim() }, tiempos: tiemposParams(),
   };
   try {
     const r = await api("/pdc/lote", "POST", { params });
@@ -801,7 +829,7 @@ async function construirDocx(id) {
   await loadDocxLibs();
   const r = await api("/pdc/" + id);
   S.jobsData[id] = r.job;
-  const doc = window.PDCWord.build(r.job, { perfil: r.perfil, meses: r.meses });
+  const doc = window.PDCWord.build(r.job, { perfil: r.perfil, meses: r.meses, tiempos: r.tiempos, objetivosNivel: r.objetivosNivel });
   S.blobs[id] = await window.docx.Packer.toBlob(doc);
   return S.blobs[id];
 }
@@ -1033,9 +1061,9 @@ async function vPanel() {
     const meses = lastMonths(6);
     const porMes = meses.map((m) => vs.ventas.filter((v) => !v.anulada && v.fecha.startsWith(m.key)).reduce((s, v) => s + (v.monto || 0), 0));
     const pdcMes = meses.map((m) => vs.consumos.filter((c) => c.fecha.startsWith(m.key)).length);
-    const iaOk = cfgA.ia.proveedor === "demo" || Object.values(cfgA.ia.claves || {}).some(Boolean);
+    const iaOk = cfgA.iaLista;
     $("#pnl").innerHTML = `
-      ${!iaOk ? `<div class="note warn" style="margin-bottom:16px">${ICON.alert}<div><b>Falta configurar la IA.</b> Ve a <a href="#/config">Configuración</a> y pega tu clave gratuita de Google Gemini para que los maestros puedan generar.</div></div>` : cfgA.ia.proveedor === "demo" ? `<div class="note warn" style="margin-bottom:16px">${ICON.alert}<div>La IA está en <b>modo demostración</b> (contenido de prueba). Cámbiala en <a href="#/config">Configuración</a> antes de vender créditos.</div></div>` : ""}
+      ${!iaOk ? `<div class="note warn" style="margin-bottom:16px">${ICON.alert}<div><b>Falta configurar la IA.</b> ${S.adminYo?.principal ? `Ve a <a href="#/config">Configuración</a> y pega tu clave gratuita de Google Gemini para que los maestros puedan generar.` : "Pide al administrador principal que configure la IA."}</div></div>` : cfgA.ia.proveedor === "demo" ? `<div class="note warn" style="margin-bottom:16px">${ICON.alert}<div>La IA está en <b>modo demostración</b> (contenido de prueba). Cámbiala en <a href="#/config">Configuración</a> antes de vender créditos.</div></div>` : ""}
       <div class="grid g4">
         ${kpi(ICON.coin, fmtMoney(r.ingresosMes), "Ingresos de este mes")}
         ${kpi(ICON.chart, fmtMoney(r.ingresosTotal), "Ingresos totales")}
@@ -1075,7 +1103,7 @@ ACT.goNuevo = () => { location.hash = "#/maestros"; setTimeout(() => ACT.nuevoMa
 // ---------- Maestros ----------
 async function vMaestros() {
   V().innerHTML = `<div class="page-head"><div><h1>Maestros</h1><p>Crea cuentas, asigna créditos y envía los accesos por WhatsApp.</p></div><button class="btn primary" data-act="nuevoMaestro">${ICON.plus} Nuevo maestro</button></div>
-  <div class="card"><div class="card-head"><input class="input" id="buscar" placeholder="Buscar por nombre, usuario, celular o U.E." style="max-width:380px" value="${esc(S.admin.buscar)}" /><span class="small muted" id="cnt"></span></div><div id="mList"><div class="empty"><span class="spin"></span></div></div></div>`;
+  <div class="card"><div class="card-head"><input class="input" id="buscar" placeholder="Buscar por nombre, usuario, celular o U.E." style="max-width:380px" value="${esc(S.admin.buscar)}" /><div class="row"><button class="btn sm" data-act="verTodas">${ICON.eye} Mostrar contraseñas</button><span class="small muted" id="cnt"></span></div></div><div id="mList"><div class="empty"><span class="spin"></span></div></div></div>`;
   $("#buscar").addEventListener("input", (e) => { S.admin.buscar = e.target.value; paintMaestros(); });
   try {
     const [m, c] = await Promise.all([api("/admin/maestros"), S.admin.cfg ? Promise.resolve(S.admin.cfg) : api("/admin/config")]);
@@ -1087,14 +1115,15 @@ function paintMaestros() {
   const q = S.admin.buscar.toLowerCase().trim();
   const list = S.admin.maestros.filter((m) => !q || [m.nombre, m.username, m.celular, m.ue].join(" ").toLowerCase().includes(q));
   $("#cnt").textContent = `${list.length} maestro(s)`;
-  $("#mList").innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl cards"><thead><tr><th>Maestro</th><th>Usuario</th><th>Celular</th><th class="num">Créditos</th><th>Estado</th><th>Último acceso</th><th></th></tr></thead><tbody>${list.map((m) => `
+  $("#mList").innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl cards"><thead><tr><th>Maestro</th><th>Usuario</th><th>Contraseña</th><th>Celular</th><th class="num">Créditos</th><th>Estado</th><th>Último acceso</th><th></th></tr></thead><tbody>${list.map((m) => `
     <tr><td class="full"><div class="row"><div class="avatar">${esc(initials(m.nombre))}</div><div><b>${esc(m.nombre)}</b><div class="small muted">${esc(m.ue || "—")}</div></div></div></td>
-    <td data-l="Usuario" class="mono">${esc(m.username)}</td><td data-l="Celular">${esc(m.celular || "—")}</td>
+    <td data-l="Usuario" class="mono">${esc(m.username)}</td><td data-l="Contraseña">${claveCell(m.clave, "m-" + m.username)}</td><td data-l="Celular">${esc(m.celular || "—")}</td>
     <td data-l="Créditos" class="num"><b style="font-size:16px">${m.creditos}</b></td>
     <td>${m.activo ? '<span class="badge ok"><span class="dot"></span>Activo</span>' : '<span class="badge bad"><span class="dot"></span>Suspendido</span>'}</td>
     <td data-l="Último acceso" class="small">${fmtDate(m.ultimoAcceso, true)}</td>
     <td class="full"><div class="row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap">
       <button class="btn sm primary" data-act="addCred" data-u="${esc(m.username)}">${ICON.coin} Créditos</button>
+      ${m.clave ? `<button class="btn sm wa" data-act="waAcceso" data-u="${esc(m.username)}" title="Enviar usuario y contraseña por WhatsApp">${ICON.wa}</button>` : ""}
       <button class="btn sm" data-act="resetPass" data-u="${esc(m.username)}" title="Nueva contraseña">${ICON.key} Clave</button>
       <button class="btn sm icon" data-act="editM" data-u="${esc(m.username)}" title="Editar">${ICON.edit}</button>
       <button class="btn sm icon" data-act="histM" data-u="${esc(m.username)}" title="Historial">${ICON.history}</button>
@@ -1102,6 +1131,29 @@ function paintMaestros() {
     </div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">${ICON.users}<p>${q ? "Sin resultados." : "Aún no registraste maestros."}</p></div>`;
 }
 const siteURL = () => location.origin;
+// Celda de contraseña: oculta con •••, se muestra con el ojo y se copia
+function claveCell(clave, id) {
+  if (!clave) return `<span class="small faint" title="Cuenta creada antes de esta función: genera una nueva contraseña para poder verla">No disponible</span>`;
+  return `<span class="row" style="gap:4px;flex-wrap:nowrap"><span class="mono" data-clave="${esc(id)}" data-v="${esc(clave)}">••••••••</span><button class="btn sm icon ghost" data-act="verClave" data-id="${esc(id)}" title="Ver contraseña">${ICON.eye}</button><button class="btn sm icon ghost" data-act="copiar" data-v="${esc(clave)}" title="Copiar">${ICON.copy}</button></span>`;
+}
+ACT.verClave = (el) => {
+  const sp = document.querySelector(`[data-clave="${CSS.escape(el.dataset.id)}"]`);
+  if (!sp) return;
+  sp.textContent = sp.textContent.startsWith("•") ? sp.dataset.v : "••••••••";
+};
+ACT.verTodas = (el) => {
+  const mostrar = el.dataset.on !== "1";
+  el.dataset.on = mostrar ? "1" : "0";
+  el.innerHTML = `${ICON.eye} ${mostrar ? "Ocultar contraseñas" : "Mostrar contraseñas"}`;
+  $$("[data-clave]").forEach((sp) => (sp.textContent = mostrar ? sp.dataset.v : "••••••••"));
+};
+ACT.copiar = async (el) => { try { await navigator.clipboard.writeText(el.dataset.v); toast("Copiado.", "ok", 1800); } catch { toast("No se pudo copiar.", "bad"); } };
+ACT.waAcceso = (el) => {
+  const m = S.admin.maestros.find((x) => x.username === el.dataset.u);
+  if (!m?.clave) return;
+  const msg = credMsg(m, m.clave, false);
+  window.open(m.celular ? waLink(m.celular, msg) : "https://wa.me/?text=" + encodeURIComponent(msg), "_blank", "noopener");
+};
 function credMsg(m, clave, nuevo) {
   return `Hola ${m.nombre} 👋\n${nuevo ? "Te damos la bienvenida a" : "Actualizamos tu acceso a"} *${S.cfg.nombreSistema}*, el generador de PDC con inteligencia artificial.\n\n🌐 Ingresa en: ${siteURL()}\n👤 Usuario: *${m.username}*\n🔑 Contraseña: *${clave}*\n\n💳 Créditos disponibles: *${m.creditos}*\n(1 crédito = PDC de 1 trimestre con sus 3 planes mensuales)\n\nTe recomendamos cambiar tu contraseña en «Mi cuenta».`;
 }
@@ -1109,7 +1161,7 @@ function credencialesModal(m, clave, nuevo) {
   const msg = credMsg(m, clave, nuevo);
   const md = modal(`<div class="modal-head"><h3>${nuevo ? "Maestro creado" : "Nueva contraseña generada"}</h3><button class="btn icon ghost" data-act="closeModal">${ICON.x}</button></div>
   <div class="modal-body">
-    <p class="muted">Envía estos datos al maestro. <b>La contraseña solo se muestra ahora</b>; si se pierde, genera otra.</p>
+    <p class="muted">Envía estos datos al maestro. También podrás ver su contraseña después en la lista de maestros.</p>
     <div class="cred-box"><div class="cr"><span class="muted">Usuario</span><b>${esc(m.username)}</b></div><div class="cr"><span class="muted">Contraseña</span><b>${esc(clave)}</b></div><div class="cr"><span class="muted">Créditos</span><b>${m.creditos}</b></div></div>
     ${m.celular ? "" : `<div class="note warn">${ICON.alert}<div>No registraste celular: WhatsApp te pedirá elegir el contacto.</div></div>`}
   </div>
@@ -1294,7 +1346,7 @@ function paintReporte() {
     <section class="card mt16"><div class="card-head"><h3>Maestros del periodo</h3><span class="small muted">compras y uso</span></div>
       ${rank.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Maestro</th><th class="num">Monto</th><th class="num">Créditos</th><th class="num">PDC</th></tr></thead><tbody>${rank.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.nombre)}</b></td><td class="num">${fmtMoney(r.monto)}</td><td class="num">${r.cred}</td><td class="num">${r.pdc}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty small">Sin movimientos.</div>'}</section>
     <section class="card mt16"><div class="card-head"><h3>Detalle de ventas y créditos</h3><span class="small muted">${ventas.length} registro(s)</span></div>
-      ${ventas.length ? `<div class="tbl-wrap"><table class="tbl cards"><thead><tr><th>Fecha</th><th>Maestro</th><th>Tipo</th><th>Método</th><th class="num">Créditos</th><th class="num">Monto</th><th>Nota</th><th class="no-print"></th></tr></thead><tbody>${ventas.map((v) => `<tr class="${v.anulada ? "void" : ""}"><td data-l="Fecha" class="small">${fmtDate(v.fecha, true)}</td><td class="full"><b>${esc(v.nombre)}</b> <span class="small faint mono">@${esc(v.username)}</span></td><td><span class="badge ${v.tipo === "venta" ? "ok" : v.tipo === "ajuste" ? "warn" : "brand"}">${v.anulada ? "Anulada" : v.tipo === "venta" ? "Venta" : v.tipo === "ajuste" ? "Ajuste" : "Regalo"}</span></td><td data-l="Método">${esc(v.metodo)}</td><td data-l="Créditos" class="num">${v.creditos}</td><td data-l="Monto" class="num"><b>${fmtMoney(v.monto)}</b></td><td data-l="Nota" class="small muted">${esc(v.nota || "")}</td><td class="no-print">${!v.anulada && v.tipo !== "ajuste" ? `<button class="btn sm ghost danger" data-act="anular" data-id="${v.id}">Anular</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty small">Sin registros en el periodo.</div>'}</section>`;
+      ${ventas.length ? `<div class="tbl-wrap"><table class="tbl cards"><thead><tr><th>Fecha</th><th>Maestro</th><th>Tipo</th><th>Método</th><th class="num">Créditos</th><th class="num">Monto</th><th>Registró</th><th>Nota</th><th class="no-print"></th></tr></thead><tbody>${ventas.map((v) => `<tr class="${v.anulada ? "void" : ""}"><td data-l="Fecha" class="small">${fmtDate(v.fecha, true)}</td><td class="full"><b>${esc(v.nombre)}</b> <span class="small faint mono">@${esc(v.username)}</span></td><td><span class="badge ${v.tipo === "venta" ? "ok" : v.tipo === "ajuste" ? "warn" : "brand"}">${v.anulada ? "Anulada" : v.tipo === "venta" ? "Venta" : v.tipo === "ajuste" ? "Ajuste" : "Regalo"}</span></td><td data-l="Método">${esc(v.metodo)}</td><td data-l="Créditos" class="num">${v.creditos}</td><td data-l="Monto" class="num"><b>${fmtMoney(v.monto)}</b></td><td data-l="Registró" class="small mono">${esc(v.admin || "—")}</td><td data-l="Nota" class="small muted">${esc(v.nota || "")}</td><td class="no-print">${!v.anulada && v.tipo !== "ajuste" ? `<button class="btn sm ghost danger" data-act="anular" data-id="${v.id}">Anular</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty small">Sin registros en el periodo.</div>'}</section>`;
 }
 ACT.preset = (el) => { const F = S.admin.filtro; F.preset = el.dataset.v; [F.desde, F.hasta] = rango(F.preset); vVentas(); };
 ACT.filtrar = () => { const F = S.admin.filtro; F.preset = "custom"; F.desde = $("#fDesde").value; F.hasta = $("#fHasta").value; vVentas(); };
@@ -1308,13 +1360,92 @@ ACT.csv = (el) => {
   if (!r) return;
   const k = el.dataset.k;
   const rows = k === "ventas"
-    ? [["Fecha", "Hora", "Maestro", "Usuario", "Tipo", "Método", "Créditos", "Monto", "Estado", "Nota"], ...r.ventas.map((v) => [v.fecha.slice(0, 10), new Date(v.fecha).toLocaleTimeString("es-BO"), v.nombre, v.username, v.tipo, v.metodo, v.creditos, String(v.monto).replace(".", ","), v.anulada ? "Anulada" : "Válida", v.nota || ""])]
+    ? [["Fecha", "Hora", "Maestro", "Usuario", "Tipo", "Método", "Créditos", "Monto", "Estado", "Registrado por", "Nota"], ...r.ventas.map((v) => [v.fecha.slice(0, 10), new Date(v.fecha).toLocaleTimeString("es-BO"), v.nombre, v.username, v.tipo, v.metodo, v.creditos, String(v.monto).replace(".", ","), v.anulada ? "Anulada" : "Válida", v.admin || "", v.nota || ""])]
     : [["Fecha", "Hora", "Maestro", "Usuario", "Área", "Curso", "Trimestre", "Créditos", "Tipo"], ...r.consumos.map((c) => [c.fecha.slice(0, 10), new Date(c.fecha).toLocaleTimeString("es-BO"), c.nombre, c.username, c.area, c.curso, c.trimestre, c.creditos, c.regeneracion ? "Regeneración" : "Generación"])];
   const csv = "﻿" + rows.map((row) => row.map((x) => `"${String(x ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
   saveBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${k}_${S.admin.filtro.desde || "inicio"}_${S.admin.filtro.hasta || "hoy"}.csv`);
 };
 
 // ---------- Configuración ----------
+// ---------- Administradores (solo el principal) ----------
+async function vAdmins() {
+  V().innerHTML = `<div class="page-head"><div><h1>Administradores</h1><p>Crea cuentas para otras personas que te ayudan a vender créditos y atender a los maestros.</p></div><button class="btn primary" data-act="nuevoAdmin">${ICON.plus} Nuevo administrador</button></div>
+  <div class="note" style="margin-bottom:16px">${ICON.info}<div>Los administradores que crees pueden ver el panel, crear maestros, ver sus contraseñas, vender créditos y ver los reportes. Solo tú (administrador principal) puedes entrar a <b>Configuración</b> y a esta sección.</div></div>
+  <div class="card"><div class="card-head"><h3>Cuentas de administrador</h3><button class="btn sm" data-act="verTodas">${ICON.eye} Mostrar contraseñas</button></div><div id="aList"><div class="empty"><span class="spin"></span></div></div></div>`;
+  try {
+    const r = await api("/admin/admins");
+    S.admin.admins = r.admins;
+    S.admin.principal = r.principal;
+    paintAdmins();
+  } catch (e) { toast(e.message, "bad"); }
+}
+function paintAdmins() {
+  const p = S.admin.principal, list = S.admin.admins || [];
+  $("#aList").innerHTML = `<div class="tbl-wrap"><table class="tbl cards"><thead><tr><th>Administrador</th><th>Usuario</th><th>Contraseña</th><th>Celular</th><th>Estado</th><th>Último acceso</th><th></th></tr></thead><tbody>
+    <tr><td class="full"><div class="row"><div class="avatar">${esc(initials(p.nombre))}</div><div><b>${esc(p.nombre)}</b><div class="small muted">Administrador principal (tú)</div></div></div></td><td data-l="Usuario" class="mono">${esc(p.usuario)}</td><td data-l="Contraseña" class="small faint">La cambias en Configuración</td><td>—</td><td><span class="badge brand"><span class="dot"></span>Principal</span></td><td>—</td><td></td></tr>
+    ${list.map((a) => `<tr><td class="full"><div class="row"><div class="avatar">${esc(initials(a.nombre))}</div><div><b>${esc(a.nombre)}</b><div class="small muted">Creado el ${fmtDate(a.creado)}</div></div></div></td>
+      <td data-l="Usuario" class="mono">${esc(a.usuario)}</td><td data-l="Contraseña">${claveCell(a.clave, "a-" + a.usuario)}</td><td data-l="Celular">${esc(a.celular || "—")}</td>
+      <td>${a.activo ? '<span class="badge ok"><span class="dot"></span>Activo</span>' : '<span class="badge bad"><span class="dot"></span>Suspendido</span>'}</td>
+      <td data-l="Último acceso" class="small">${fmtDate(a.ultimoAcceso, true)}</td>
+      <td class="full"><div class="row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap">
+        ${a.clave ? `<button class="btn sm wa" data-act="waAdmin" data-u="${esc(a.usuario)}" title="Enviar acceso por WhatsApp">${ICON.wa}</button>` : ""}
+        <button class="btn sm" data-act="resetAdmin" data-u="${esc(a.usuario)}">${ICON.key} Clave</button>
+        <button class="btn sm" data-act="togAdmin" data-u="${esc(a.usuario)}">${a.activo ? "Suspender" : "Activar"}</button>
+        <button class="btn sm icon ghost danger" data-act="delAdmin" data-u="${esc(a.usuario)}" title="Eliminar">${ICON.trash}</button>
+      </div></td></tr>`).join("")}
+  </tbody></table></div>${list.length ? "" : `<div class="empty small">Aún no creaste otros administradores.</div>`}`;
+}
+function adminMsg(a, clave) {
+  return `Hola ${a.nombre} 👋\nTe creé una cuenta de *administrador* en *${S.cfg.nombreSistema}*.\n\n🌐 Ingresa en: ${siteURL()}\n👤 Usuario: *${a.usuario}*\n🔑 Contraseña: *${clave}*\n\nDesde ahí puedes registrar maestros, vender créditos y ver los reportes.`;
+}
+function adminCredModal(a, clave, nuevo) {
+  const msg = adminMsg(a, clave);
+  const md = modal(`<div class="modal-head"><h3>${nuevo ? "Administrador creado" : "Nueva contraseña generada"}</h3><button class="btn icon ghost" data-act="closeModal">${ICON.x}</button></div>
+  <div class="modal-body"><p class="muted">Envía estos datos a <b>${esc(a.nombre)}</b>. También podrás verlos después en esta lista.</p>
+    <div class="cred-box"><div class="cr"><span class="muted">Usuario</span><b>${esc(a.usuario)}</b></div><div class="cr"><span class="muted">Contraseña</span><b>${esc(clave)}</b></div></div></div>
+  <div class="modal-foot"><button class="btn" data-copy>${ICON.copy} Copiar mensaje</button><a class="btn wa" target="_blank" rel="noopener" href="${a.celular ? waLink(a.celular, msg) : "https://wa.me/?text=" + encodeURIComponent(msg)}">${ICON.wa} Enviar por WhatsApp</a></div>`);
+  md.querySelector("[data-copy]").onclick = async () => { try { await navigator.clipboard.writeText(msg); toast("Mensaje copiado.", "ok"); } catch { toast("No se pudo copiar.", "bad"); } };
+}
+ACT.nuevoAdmin = () => {
+  const md = modal(`<div class="modal-head"><h3>Nuevo administrador</h3><button class="btn icon ghost" data-act="closeModal">${ICON.x}</button></div>
+  <form class="modal-body" id="naForm">
+    <label class="f">Nombre completo<input class="input" name="nombre" required placeholder="Ej.: Carlos Rojas" /></label>
+    <div class="grid g2"><label class="f">Celular (WhatsApp)<input class="input" name="celular" inputmode="tel" placeholder="Ej.: 71234567" /></label><label class="f"><span>Usuario <span class="faint" style="font-weight:500">(opcional)</span></span><input class="input" name="usuario" placeholder="Se genera solo" autocapitalize="none" /></label></div>
+    <p class="small muted">La contraseña se genera automáticamente.</p><button class="hidden" type="submit"></button>
+  </form>
+  <div class="modal-foot"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn primary" data-submit>${ICON.check} Crear administrador</button></div>`);
+  const form = md.querySelector("#naForm");
+  const go = async () => {
+    if (!form.reportValidity()) return;
+    try {
+      const r = await api("/admin/admins", "POST", Object.fromEntries(new FormData(form)));
+      S.admin.admins = [r.admin, ...(S.admin.admins || [])];
+      closeModal();
+      if (S.view === "admins") paintAdmins();
+      adminCredModal(r.admin, r.clave, true);
+    } catch (e) { toast(e.message, "bad"); }
+  };
+  md.querySelector("[data-submit]").onclick = go;
+  form.addEventListener("submit", (e) => { e.preventDefault(); go(); });
+  form.nombre.focus();
+};
+const findAdmin = (u) => (S.admin.admins || []).find((x) => x.usuario === u);
+ACT.waAdmin = (el) => { const a = findAdmin(el.dataset.u); if (a?.clave) window.open(a.celular ? waLink(a.celular, adminMsg(a, a.clave)) : "https://wa.me/?text=" + encodeURIComponent(adminMsg(a, a.clave)), "_blank", "noopener"); };
+ACT.resetAdmin = async (el) => {
+  const a = findAdmin(el.dataset.u);
+  if (!(await confirmBox("Nueva contraseña", `Se generará una nueva contraseña para <b>${esc(a.nombre)}</b>. La anterior dejará de funcionar.`, "Generar"))) return;
+  try { const r = await api(`/admin/admins/${a.usuario}/reset`, "POST"); Object.assign(a, r.admin); paintAdmins(); adminCredModal(a, r.clave, false); } catch (e) { toast(e.message, "bad"); }
+};
+ACT.togAdmin = async (el) => {
+  const a = findAdmin(el.dataset.u);
+  try { const r = await api(`/admin/admins/${a.usuario}`, "PUT", { activo: !a.activo }); Object.assign(a, r.admin); paintAdmins(); toast(a.activo ? "Administrador activado." : "Administrador suspendido.", "ok"); } catch (e) { toast(e.message, "bad"); }
+};
+ACT.delAdmin = async (el) => {
+  const a = findAdmin(el.dataset.u);
+  if (!(await confirmBox("Eliminar administrador", `Se eliminará la cuenta de <b>${esc(a.nombre)}</b>. Las ventas que registró se conservan en los reportes.`, "Eliminar", true))) return;
+  try { await api(`/admin/admins/${a.usuario}`, "DELETE"); S.admin.admins = S.admin.admins.filter((x) => x !== a); paintAdmins(); toast("Administrador eliminado.", "ok"); } catch (e) { toast(e.message, "bad"); }
+};
+
 async function vConfig() {
   V().innerHTML = `<div class="page-head"><div><h1>Configuración</h1><p>Datos del sistema, precios, inteligencia artificial y seguridad.</p></div></div><div id="cfgBox"><div class="card empty"><span class="spin"></span></div></div>`;
   let c;
@@ -1350,9 +1481,16 @@ async function vConfig() {
     </section>
 
     <section class="card pad col">
-      <h3>Meses de cada trimestre</h3>
-      <p class="small muted">Nombres de los 3 planes mensuales según el calendario escolar.</p>
-      ${[1, 2, 3].map((t) => `<div><div class="small" style="font-weight:700;margin-bottom:6px">${TRIM[t]}</div><div class="grid g3">${[0, 1, 2].map((i) => `<input class="input" data-mes="${t}-${i}" value="${esc(c.meses[t][i])}" />`).join("")}</div></div>`).join("")}
+      <h3>Meses y tiempo de cada trimestre</h3>
+      <p class="small muted">Nombre del plan mensual y el texto de «Tiempo» que se pone por defecto (el maestro lo puede cambiar).</p>
+      ${[1, 2, 3].map((t) => `<div><div class="small" style="font-weight:700;margin-bottom:6px">${TRIM[t]}</div><div class="grid g3">${[0, 1, 2].map((i) => `<div class="col" style="gap:6px"><input class="input" data-mes="${t}-${i}" value="${esc(c.meses[t][i])}" /><input class="input" data-tcfg="${t}-${i}" value="${esc((c.tiempos?.[t] || [])[i] || "")}" placeholder="Del __ de ____ al __ de ____" /></div>`).join("")}</div></div>`).join("")}
+      <button class="btn primary" data-act="cfgSave">${ICON.check} Guardar</button>
+    </section>
+
+    <section class="card pad col" style="grid-column:1/-1">
+      <h3>Objetivo holístico de nivel</h3>
+      <p class="small muted">Texto oficial que va en «OBJETIVO HOLISTICO DE NIVEL» de cada PDC. Si dejas un nivel vacío, la IA lo redacta.</p>
+      ${["Secundaria", "Primaria", "Inicial"].map((n) => `<label class="f">${n}<textarea class="input" rows="3" data-objn="${n}" placeholder="Pega aquí el objetivo holístico oficial del nivel ${n}">${esc(c.objetivosNivel?.[n] || "")}</textarea></label>`).join("")}
       <button class="btn primary" data-act="cfgSave">${ICON.check} Guardar</button>
     </section>
 
@@ -1403,8 +1541,12 @@ ACT.iaSave = async () => {
 ACT.cfgSave = async () => {
   const meses = { 1: [], 2: [], 3: [] };
   $$("[data-mes]").forEach((i) => { const [t, k] = i.dataset.mes.split("-"); meses[t][k] = i.value; });
+  const tiempos = { 1: [], 2: [], 3: [] };
+  $$("[data-tcfg]").forEach((i) => { const [t, k] = i.dataset.tcfg.split("-"); tiempos[t][k] = i.value; });
+  const objetivosNivel = {};
+  $$("[data-objn]").forEach((i) => (objetivosNivel[i.dataset.objn] = i.value));
   try {
-    await api("/admin/config", "PUT", { nombreSistema: $("#cNombre").value, pieSistema: $("#cPie").value, whatsappAdmin: $("#cWa").value, moneda: $("#cMon").value, precioCredito: $("#cPrecio").value, regenGratis: $("#cRegen").value, meses });
+    await api("/admin/config", "PUT", { nombreSistema: $("#cNombre").value, pieSistema: $("#cPie").value, whatsappAdmin: $("#cWa").value, moneda: $("#cMon").value, precioCredito: $("#cPrecio").value, regenGratis: $("#cRegen").value, meses, tiempos, objetivosNivel });
     toast("Configuración guardada.", "ok");
     S.admin.cfg = null;
     const c = await api("/admin/config");

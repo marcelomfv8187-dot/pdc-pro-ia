@@ -168,49 +168,48 @@
 
   const pref = (num) => { const n = num.next(); return n ? n + ". " : ""; };
   // ---------- adaptaciones ----------
+  // Normaliza datos de adaptaciones (formato nuevo y PDC antiguos)
+  function acLista(data) {
+    return arr(data.adaptaciones).map((a) => (typeof a === "string" ? a : arr(a.estrategias).join(" ") || txt(a.contenido))).filter(Boolean);
+  }
+  function acsFilas(data) {
+    return arr(data.adaptaciones_significativas).map((a) => ({
+      contenido: a.contenido || a.contenido_adaptado || "",
+      discapacidad: txt(a.discapacidad || "").toUpperCase(),
+      adaptacion: a.adaptacion || arr(a.actividades).join(" ") || a.objetivo || "",
+      ser: arr(a.ser).join(" "), saber: arr(a.saber).join(" "), hacer: arr(a.hacer || a.evaluacion).join(" "),
+    }));
+  }
+  // Tabla de adaptaciones curriculares significativas con el estilo del formato oficial
+  function tablaACS(c, data, widths) {
+    const d = D();
+    const total = widths.reduce((a, b) => a + b, 0);
+    const B = { style: d.BorderStyle.DASH_SMALL_GAP, size: 4, color: "D0CECE" };
+    const borders = { top: B, bottom: B, left: B, right: B, insideHorizontal: B, insideVertical: B };
+    const hc = (t, w, span) => new d.TableCell({ width: { size: w, type: d.WidthType.DXA }, columnSpan: span, shading: { fill: "FFF2CC", type: d.ShadingType.CLEAR, color: "auto" }, verticalAlign: d.VerticalAlign.CENTER, margins: { left: 108, right: 108, top: 20, bottom: 20 }, children: [P(c, t, { bold: true, align: d.AlignmentType.CENTER, after: 0, line: 240 })] });
+    const bc = (t, w) => new d.TableCell({ width: { size: w, type: d.WidthType.DXA }, margins: { left: 108, right: 108, top: 20, bottom: 20 }, children: [P(c, t, { align: d.AlignmentType.JUSTIFIED, after: 0, line: 240 })] });
+    const rows = [
+      new d.TableRow({ tableHeader: true, children: [hc("ADAPTACIONES CURRICULARES SIGNIFICATIVAS", total, 6)] }),
+      new d.TableRow({ tableHeader: true, children: ["CONTENIDO", "DISCAPACIDAD", "ADAPTACION", "SER", "SABER", "HACER"].map((t, i) => hc(t, widths[i])) }),
+      ...acsFilas(data).map((r) => new d.TableRow({ cantSplit: true, children: [r.contenido, r.discapacidad, r.adaptacion, r.ser, r.saber, r.hacer].map((t, i) => bc(t, widths[i])) })),
+    ];
+    return new d.Table({ rows, width: { size: total, type: d.WidthType.DXA }, columnWidths: widths, borders, layout: d.TableLayoutType.FIXED });
+  }
+  // Adaptaciones para formatos propios (mismo estilo que el oficial)
   function adaptacionesTables(c, X, usable, num, titulos) {
     const d = D();
     const out = [];
     const data = X.data, p = X.job.params;
-    const nee = [].concat(p.nee || []).join(", ");
-    if (p.ac && arr(data.adaptaciones).length) {
-      out.push(sectionTitle(c, `${pref(num)}${(titulos?.ac || "ADAPTACIONES CURRICULARES").toUpperCase()}`));
-      if (nee || p.neeDetalle) out.push(P(c, "", { size: c.small, runs: [R(c, "Necesidades educativas consideradas: ", { bold: true, size: c.small }), R(c, [nee, p.neeDetalle].filter(Boolean).join(". "), { size: c.small })] }));
-      const w = [0.22, 0.34, 0.22, 0.22].map((f) => Math.round(usable * f));
-      w[3] = usable - w[0] - w[1] - w[2];
-      const rows = [new d.TableRow({ tableHeader: true, children: ["CONTENIDO", "ESTRATEGIAS METODOLÓGICAS ADAPTADAS", "RECURSOS Y APOYOS", "EVALUACIÓN ADAPTADA"].map((t, i) => headCell(c, t, w[i])) })];
-      for (const a of arr(data.adaptaciones)) {
-        rows.push(new d.TableRow({
-          cantSplit: true,
-          children: [
-            cell([P(c, a.contenido, { bold: true, size: c.small })], { w: w[0] }),
-            cell(bullets(c, a.estrategias, c.small), { w: w[1] }),
-            cell(bullets(c, a.recursos, c.small), { w: w[2] }),
-            cell(bullets(c, a.evaluacion, c.small), { w: w[3] }),
-          ],
-        }));
-      }
-      out.push(table(rows, w));
+    if (p.ac && acLista(data).length) {
+      out.push(sectionTitle(c, (titulos?.ac || "ADAPTACIONES CURRICULARES").toUpperCase() + ":"));
+      for (const t of acLista(data)) out.push(new d.Paragraph({ numbering: { reference: "vineta-ac", level: 0 }, alignment: d.AlignmentType.JUSTIFIED, spacing: { after: 60 }, children: [R(c, t)] }));
     }
-    if (p.acs && arr(data.adaptaciones_significativas).length) {
-      out.push(sectionTitle(c, `${pref(num)}${(titulos?.acs || "ADAPTACIONES CURRICULARES SIGNIFICATIVAS").toUpperCase()}`));
-      if (!p.ac && (nee || p.neeDetalle)) out.push(P(c, "", { size: c.small, runs: [R(c, "Necesidades educativas consideradas: ", { bold: true, size: c.small }), R(c, [nee, p.neeDetalle].filter(Boolean).join(". "), { size: c.small })] }));
-      const w = [0.18, 0.2, 0.26, 0.16, 0.2].map((f) => Math.round(usable * f));
-      w[4] = usable - w[0] - w[1] - w[2] - w[3];
-      const rows = [new d.TableRow({ tableHeader: true, children: ["CONTENIDO ADAPTADO", "OBJETIVO ADAPTADO", "ACTIVIDADES", "RECURSOS", "CRITERIOS DE EVALUACIÓN ADAPTADOS"].map((t, i) => headCell(c, t, w[i])) })];
-      for (const a of arr(data.adaptaciones_significativas)) {
-        rows.push(new d.TableRow({
-          cantSplit: true,
-          children: [
-            cell([P(c, a.contenido_adaptado, { bold: true, size: c.small })], { w: w[0] }),
-            cell([P(c, a.objetivo, { size: c.small })], { w: w[1] }),
-            cell(bullets(c, a.actividades, c.small), { w: w[2] }),
-            cell(bullets(c, a.recursos, c.small), { w: w[3] }),
-            cell(bullets(c, a.evaluacion, c.small), { w: w[4] }),
-          ],
-        }));
-      }
-      out.push(table(rows, w));
+    if (p.acs && acsFilas(data).length) {
+      out.push(P(c, "", { after: 120 }));
+      const f = [0.16, 0.157, 0.212, 0.17, 0.139, 0.162];
+      const w = f.map((x) => Math.round(usable * x));
+      w[5] = usable - w.slice(0, 5).reduce((a, b) => a + b, 0);
+      out.push(tablaACS(c, data, w));
     }
     return out;
   }
@@ -241,94 +240,148 @@
     return { next: () => R[i++] || String(i) };
   };
 
-  // ---------- FORMATO OFICIAL ----------
-  function seccionOficial(X, k) {
+  // ---------- FORMATO OFICIAL (réplica del formato del Ministerio) ----------
+  const OF = {
+    fuente: "Century Gothic",
+    // Carta horizontal; márgenes: sup. 2 cm, der. 2 cm, inf. 2 cm, izq. 3 cm
+    page: (d) => ({ size: { width: 12240, height: 15840, orientation: d.PageOrientation.LANDSCAPE }, margin: { top: 1134, right: 1134, bottom: 1134, left: 1701, header: 709, footer: 709 } }),
+    usable: 15840 - 1134 - 1701, // 13005
+    datos: [2214, 3878, 2409, 4494],
+    desarrollo: [1714, 1872, 3532, 1827, 894, 3156],
+    acs: [2083, 2039, 2759, 2209, 1809, 2096],
+  };
+  const ORD = { "1ro": "PRIMERO", "2do": "SEGUNDO", "3ro": "TERCERO", "4to": "CUARTO", "5to": "QUINTO", "6to": "SEXTO", "1ra sección": "PRIMERA SECCIÓN", "2da sección": "SEGUNDA SECCIÓN" };
+  const NIVEL_OF = { Secundaria: "SECUNDARIA COMUNITARIA PRODUCTIVA", Primaria: "PRIMARIA COMUNITARIA VOCACIONAL", Inicial: "INICIAL EN FAMILIA COMUNITARIA" };
+  const anioTexto = (curso, nivel) => {
+    const o = ORD[curso] || txt(curso).toUpperCase();
+    return nivel === "Inicial" ? o : `${o} DE ${txt(nivel).toUpperCase()}`;
+  };
+  const actTxt = (x) => arr(x).join(" ").trim();
+
+  function bloqueOficial(X, k, opts) {
     const d = D();
-    const c = ctxFor({});
-    const pp = pageProps("horizontal");
-    const usable = pp.usable;
-    const { job, data, comun, perfil } = X;
+    const c = { fuente: OF.fuente, base: 10, small: 10 };
+    const { job, data, perfil } = X;
     const p = job.params;
-    const num = numerador();
+    const J = d.AlignmentType.JUSTIFIED, C = d.AlignmentType.CENTER;
     const ch = [];
+    const pp = (text, o = {}) => P(c, text, { line: 240, after: 0, ...o });
+    const ptitle = (text, first) => new d.Paragraph({ alignment: C, spacing: { line: 240, after: 120 }, pageBreakBefore: !!first, children: [R(c, text, { bold: true })] });
 
-    ch.push(P(c, `PLAN DE DESARROLLO CURRICULAR N° ${k}`, { bold: true, size: 14, align: d.AlignmentType.CENTER, after: 20 }));
-    ch.push(P(c, NIVEL_TXT[p.nivel] || p.nivel.toUpperCase(), { bold: true, size: 11, align: d.AlignmentType.CENTER, after: 20, color: "1F3864" }));
-    ch.push(P(c, `${TRIM_TXT[job.trimestre]} – MES: ${txt(X.mesNombre).toUpperCase()}`, { size: 10, align: d.AlignmentType.CENTER, after: 80 }));
+    ch.push(ptitle(`PLAN DE DESARROLLO CURRICULAR DE NIVEL ${NIVEL_OF[p.nivel] || txt(p.nivel).toUpperCase()}`, k > 1 && opts.saltoPagina));
+    ch.push(ptitle(`PLAN DE DESARROLLO CURRICULAR N°${k}`));
+    ch.push(pp("DATOS REFERENCIALES:", { bold: true, align: J, after: 120 }));
 
-    ch.push(sectionTitle(c, `${num.next()}. DATOS REFERENCIALES`));
-    ch.push(datosTable(c, [
-      ["Distrito Educativo:", perfil.distrito],
-      ["Unidad Educativa:", perfil.unidad_educativa],
-      ["Nivel:", NIVEL_TXT[p.nivel] || p.nivel],
-      ["Año de escolaridad:", `${job.curso} de ${p.nivel}`],
-      ["Campo de saberes y conocimientos:", p.campo],
-      ["Área de saberes y conocimientos:", p.area],
-      ["Trimestre:", TRIM_TXT[job.trimestre]],
-      ["Mes:", X.mesNombre],
-      ["Carga horaria:", perfil.carga_horaria],
-      ["Gestión:", perfil.gestion],
-      ["Director(a):", perfil.director],
-      ["Maestro(a):", perfil.maestro],
-    ], usable));
+    // ----- Tabla de datos referenciales
+    const BD = { style: d.BorderStyle.DASH_SMALL_GAP, size: 4, color: "AEAAAA" };
+    const lab = (t, w) => new d.TableCell({ width: { size: w, type: d.WidthType.DXA }, shading: { fill: "F2F2F2", type: d.ShadingType.CLEAR, color: "auto" }, verticalAlign: d.VerticalAlign.CENTER, children: [pp(t, { bold: true })] });
+    const val = (t, w, span, bold) => new d.TableCell({ width: { size: w, type: d.WidthType.DXA }, columnSpan: span, verticalAlign: d.VerticalAlign.CENTER, children: [pp(t || "", { bold: !!bold })] });
+    const W = OF.datos, W3 = W[1] + W[2] + W[3];
+    const fila2 = (l1, v1, l2, v2, b2) => new d.TableRow({ children: [lab(l1, W[0]), val(v1, W[1]), lab(l2, W[2]), val(v2, W[3], undefined, b2)] });
+    const fila1 = (l, v, b) => new d.TableRow({ children: [lab(l, W[0]), val(v, W3, 3, b)] });
+    ch.push(new d.Table({
+      width: { size: OF.usable - 10, type: d.WidthType.DXA }, columnWidths: W, layout: d.TableLayoutType.FIXED,
+      borders: { top: BD, bottom: BD, left: BD, right: BD, insideHorizontal: BD, insideVertical: BD },
+      rows: [
+        fila2("Distrito Educativo:", perfil.distrito, "Unidad Educativa:", perfil.unidad_educativa),
+        fila2("Nivel:", NIVEL_OF[p.nivel] || p.nivel, "Año de Escolaridad:", anioTexto(job.curso, p.nivel), true),
+        fila1("Maestra/o:", perfil.maestro),
+        fila1("Director/a:", perfil.director),
+        fila1("Área:", txt(p.area).toUpperCase()),
+        fila1("Trimestre:", TRIM_TXT[job.trimestre], true),
+        fila1("Tiempo:", X.tiempo),
+      ],
+    }));
+    ch.push(pp("", { after: 0 }));
+    ch.push(pp("DESARROLLO:", { bold: true, align: J, after: 120 }));
+    ch.push(pp("OBJETIVO HOLISTICO DE NIVEL:", { bold: true, align: J, after: 60 }));
+    ch.push(pp(X.objetivoNivel, { align: J, after: 160 }));
 
-    ch.push(sectionTitle(c, `${num.next()}. PROYECTO SOCIOPRODUCTIVO (PSP)`));
-    ch.push(P(c, comun?.psp || p.psp || ""));
-    ch.push(sectionTitle(c, `${num.next()}. PERFIL DE SALIDA DEL AÑO DE ESCOLARIDAD`));
-    ch.push(P(c, comun?.perfil_salida || ""));
-
-    ch.push(sectionTitle(c, `${num.next()}. DESARROLLO CURRICULAR`));
-    const w = [0.15, 0.18, 0.32, 0.12, 0.08, 0.15].map((f) => Math.round(usable * f));
-    w[5] = usable - w.slice(0, 5).reduce((a, b) => a + b, 0);
+    // ----- Tabla de desarrollo
+    const BP = { style: d.BorderStyle.DOTTED, size: 4, color: "000000" };
+    const WD = OF.desarrollo;
+    const cellD = (children, w, o = {}) => new d.TableCell({ width: { size: w, type: d.WidthType.DXA }, rowSpan: o.rowSpan, columnSpan: o.colSpan, shading: o.shade ? { fill: o.shade, type: d.ShadingType.CLEAR, color: "auto" } : undefined, verticalAlign: o.vAlign || d.VerticalAlign.TOP, children: [].concat(children) });
+    const vine = (t, ref) => new d.Paragraph({ numbering: { reference: ref, level: 0 }, alignment: J, spacing: { line: 240, after: 0 }, children: [R(c, t)] });
+    const blank = () => pp("");
+    const semanas = arr(data.semanas);
+    const acs = p.ac ? acLista(data) : [];
+    const span = semanas.length + (acs.length ? 1 : 0);
     const head = new d.TableRow({
       tableHeader: true,
-      children: ["OBJETIVO DE APRENDIZAJE", "CONTENIDOS", "MOMENTOS DEL PROCESO FORMATIVO\n(Práctica – Teoría – Valoración – Producción)", "RECURSOS / MATERIALES", "PERIODOS", "CRITERIOS DE EVALUACIÓN"].map((t, i) =>
-        cell(t.split("\n").map((s, j) => P(c, s, { bold: j === 0, size: j === 0 ? c.small : 7, align: d.AlignmentType.CENTER, after: 0 })), { w: w[i], shade: SHADE, vAlign: d.VerticalAlign.CENTER })
-      ),
+      children: ["Objetivo de Aprendizaje", "Contenidos", "Momentos del proceso de aprendizaje", "Recursos", "Periodos", "Criterios de Evaluación"].map((t, i) => cellD([pp(t, { bold: true, align: C })], WD[i], { shade: "F2F2F2", vAlign: d.VerticalAlign.CENTER })),
     });
-    const semanas = arr(data.semanas);
     const crit = data.criterios || {};
-    const critCell = [];
-    for (const [lab, key] of [["SER", "ser"], ["SABER", "saber"], ["HACER", "hacer"], ["DECIDIR", "decidir"]]) {
-      if (!arr(crit[key]).length) continue;
-      critCell.push(P(c, lab + ":", { bold: true, size: c.small, before: 40 }));
-      critCell.push(...bullets(c, crit[key], c.small));
-    }
+    const critP = [];
+    [["SER:", "ser"], ["SABER:", "saber"], ["HACER:", "hacer"], ["DECIDIR:", "decidir"]].forEach(([l, key]) => {
+      const list = arr(crit[key]);
+      if (!list.length) return;
+      if (critP.length) critP.push(blank());
+      critP.push(pp(l, { bold: true, align: J }));
+      list.forEach((t) => { critP.push(blank()); critP.push(vine(t, "flecha")); });
+    });
+    const periodos = perfil.carga_horaria ? perfil.carga_horaria : "según carga horaria";
     const rows = [head];
     semanas.forEach((s, i) => {
-      const contenido = [P(c, `SEMANA ${i + 1}`, { bold: true, size: 8, color: "1F3864" }), P(c, s.contenido, { bold: true, size: c.small }), ...bullets(c, s.subcontenidos, c.small)];
-      const mom = [];
-      for (const [lab, key] of [["Práctica", "practica"], ["Teoría", "teoria"], ["Valoración", "valoracion"], ["Producción", "produccion"]]) {
-        if (!arr(s[key]).length) continue;
-        mom.push(P(c, lab, { bold: true, italics: true, size: c.small, before: 30 }));
-        mom.push(...bullets(c, s[key], c.small));
-      }
+      const contenidos = arr(s.contenidos).length ? arr(s.contenidos) : [s.contenido, ...arr(s.subcontenidos)].filter(Boolean);
+      const contP = [];
+      contenidos.forEach((t, j) => { if (j) contP.push(blank()); contP.push(pp(t, { runs: [R(c, t, { bold: true, italics: true })], align: J })); });
+      const momP = [pp(`SEMANA ${i + 1}:`, { bold: true, align: J })];
+      [["practica", "Práctica"], ["teoria", "Teoría"], ["produccion", "Producción"], ["valoracion", "Valoración"]].forEach(([key, lab2]) => {
+        const t = actTxt(s[key]);
+        if (!t) return;
+        momP.push(pp("", { runs: [R(c, t.replace(/\s*\((Práctica|Teoría|Producción|Valoración)\)\.?$/i, "") + " "), R(c, `(${lab2})`, { bold: true })], align: J }));
+        momP.push(blank());
+      });
+      if (momP.length > 1) momP.pop();
+      const recP = [];
+      arr(s.recursos).forEach((t, j) => { if (j) recP.push(blank()); recP.push(vine(t, "vineta")); });
       const children = [];
-      if (i === 0) children.push(cell([P(c, data.objetivo, { size: c.small })], { w: w[0], rowSpan: semanas.length }));
-      children.push(cell(contenido, { w: w[1] }));
-      children.push(cell(mom.length ? mom : [P(c, "")], { w: w[2] }));
-      children.push(cell(bullets(c, s.recursos, c.small).concat(arr(s.recursos).length ? [] : [P(c, "")]), { w: w[3] }));
-      children.push(cell([P(c, s.periodos, { size: c.small, align: d.AlignmentType.CENTER })], { w: w[4] }));
-      if (i === 0) children.push(cell(critCell.length ? critCell : [P(c, "")], { w: w[5], rowSpan: semanas.length }));
+      if (i === 0) children.push(cellD([pp(data.objetivo, { align: J })], WD[0], { rowSpan: span }));
+      children.push(cellD(contP.length ? contP : [blank()], WD[1]));
+      children.push(cellD(momP, WD[2]));
+      children.push(cellD(recP.length ? recP : [blank()], WD[3]));
+      children.push(cellD([pp(periodos, { align: J })], WD[4]));
+      if (i === 0) children.push(cellD(critP.length ? critP : [blank()], WD[5], { rowSpan: span }));
       rows.push(new d.TableRow({ children }));
     });
-    if (!semanas.length) rows.push(new d.TableRow({ children: w.map((x) => cell([P(c, "")], { w: x })) }));
-    ch.push(table(rows, w));
-
-    ch.push(P(c, "", { before: 120, runs: [R(c, "PRODUCTO: ", { bold: true }), R(c, data.producto)] }));
-    if (arr(data.bibliografia).length) {
-      ch.push(P(c, "BIBLIOGRAFÍA:", { bold: true, before: 80 }));
-      ch.push(...bullets(c, data.bibliografia, c.small));
+    if (acs.length) {
+      const acP = [pp("ADAPTACIONES CURRICULARES:", { bold: true, align: J })];
+      acs.forEach((t, j) => { if (j) acP.push(blank()); acP.push(vine(t, "vineta-ac")); });
+      rows.push(new d.TableRow({ children: [cellD(acP, WD[1] + WD[2] + WD[3] + WD[4], { colSpan: 4 })] }));
     }
+    ch.push(new d.Table({
+      width: { size: OF.usable - 10, type: d.WidthType.DXA }, columnWidths: WD, layout: d.TableLayoutType.FIXED,
+      borders: { top: BP, bottom: BP, left: BP, right: BP, insideHorizontal: BP, insideVertical: BP },
+      rows,
+    }));
 
-    ch.push(...adaptacionesTables(c, X, usable, num));
-    ch.push(...firmas(c, [{ cargo: "Maestro(a)", nombre: perfil.maestro }, { cargo: "Director(a)", nombre: perfil.director }], usable));
+    // ----- Adaptaciones curriculares significativas
+    if (p.acs && acsFilas(data).length) {
+      ch.push(pp("", { after: 0 }));
+      ch.push(tablaACS(c, data, OF.acs));
+    }
+    return ch;
+  }
 
-    return {
-      properties: { page: pp.page },
-      footers: { default: footer(c, `PDC – ${p.area} – ${job.curso} de ${p.nivel} – ${TRIM_TXT[job.trimestre]} – ${X.mesNombre}`, usable) },
-      children: ch,
-    };
+  function documentoOficial(job, opts, perfil, mesesTri, inicio) {
+    const d = D();
+    const c = { fuente: OF.fuente, base: 10 };
+    const children = [];
+    const tiempos = (opts.tiempos || {})[job.trimestre] || [];
+    const objNivel = (opts.objetivosNivel || {})[job.params.nivel] || (job.comun && job.comun.objetivo_nivel) || "";
+    let n = 0;
+    job.meses.forEach((data, i) => {
+      if (!data) return;
+      const tiempo = ((job.params.tiempos || {})[`${job.trimestre}|${i}`] || tiempos[i] || mesesTri[i] || "").trim();
+      const X = { job, data, comun: job.comun || {}, perfil, mesNombre: mesesTri[i], tiempo, objetivoNivel: objNivel || data.objetivo_nivel || "" };
+      children.push(...bloqueOficial(X, inicio + i, { saltoPagina: n > 0 }));
+      n++;
+    });
+    // Firmas al final, como en el formato oficial
+    children.push(P(c, "", { after: 0 }), P(c, "", { after: 0 }), P(c, "", { after: 0 }));
+    children.push(new d.Paragraph({ alignment: d.AlignmentType.CENTER, spacing: { after: 0 }, children: [R(c, "_____________________\t\t\t_____________________", { bold: true })] }));
+    children.push(new d.Paragraph({ alignment: d.AlignmentType.CENTER, spacing: { after: 0 }, children: [R(c, "Firma Profesor/a\t\t\t\tFirma Director/a", { bold: true })] }));
+    return [{ properties: { page: OF.page(d) }, children }];
   }
 
   // ---------- FORMATO PERSONALIZADO ----------
@@ -392,23 +445,46 @@
    * @param {object} job   trabajo devuelto por la API (con meses[])
    * @param {object} opts  { perfil, meses: {1:[...],2:[...],3:[...]}, numeroInicial }
    */
+  function numeracion(d, fuente) {
+    const lvl = (text, left, hanging, font) => [{ level: 0, format: d.LevelFormat.BULLET, text, alignment: d.AlignmentType.LEFT, style: { paragraph: { indent: { left, hanging } }, run: font ? { font } : {} } }];
+    return {
+      config: [
+        { reference: "vineta", levels: lvl("•", 284, 227) },
+        { reference: "flecha", levels: lvl("➢", 284, 284, "Segoe UI Symbol") },
+        { reference: "vineta-ac", levels: lvl("•", 720, 360) },
+      ],
+    };
+  }
+
+  /**
+   * Construye el documento Word de un PDC trimestral (3 planes mensuales).
+   * @param {object} job   trabajo devuelto por la API (con meses[])
+   * @param {object} opts  { perfil, meses, tiempos, objetivosNivel, numeroInicial }
+   */
   function build(job, opts) {
     const d = D();
     const perfil = { ...(opts.perfil || {}), ...(job.params.datos || {}) };
     const mesesTri = (opts.meses || {})[job.trimestre] || ["Mes 1", "Mes 2", "Mes 3"];
     const inicio = opts.numeroInicial || (job.trimestre - 1) * 3 + 1;
-    const sections = [];
-    job.meses.forEach((data, i) => {
-      if (!data) return;
-      const X = { job, data, comun: job.comun || {}, perfil, mesNombre: mesesTri[i] };
-      if (i === 0 && job.comun && !X.comun.psp) X.comun.psp = data.psp;
-      sections.push(job.formato && job.formato.tipo === "personalizado" ? seccionPersonalizada(X, inicio + i) : seccionOficial(X, inicio + i));
-    });
+    const personalizado = job.formato && job.formato.tipo === "personalizado";
+    let sections;
+    if (personalizado) {
+      sections = [];
+      job.meses.forEach((data, i) => {
+        if (!data) return;
+        const X = { job, data, comun: job.comun || {}, perfil, mesNombre: mesesTri[i] };
+        sections.push(seccionPersonalizada(X, inicio + i));
+      });
+    } else {
+      sections = documentoOficial(job, opts, perfil, mesesTri, inicio);
+    }
     const est = (job.formato && job.formato.estilo) || {};
+    const fuente = personalizado ? est.fuente || "Arial" : OF.fuente;
     return new d.Document({
       creator: perfil.maestro || "PDC Pro IA",
       title: `PDC ${job.params.area} ${job.curso} T${job.trimestre}`,
-      styles: { default: { document: { run: { font: est.fuente || "Arial", size: 20 } } } },
+      styles: { default: { document: { run: { font: fuente, size: 20 } } } },
+      numbering: numeracion(d, fuente),
       sections,
     });
   }

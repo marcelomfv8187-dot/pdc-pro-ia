@@ -49,6 +49,31 @@ async function hmac(secret, data) {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64u(await crypto.subtle.sign("HMAC", key, enc.encode(data)));
 }
+const fromB64uBytes = (s) => {
+  const b = s.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(b + "===".slice((b.length + 3) % 4)), (c) => c.charCodeAt(0));
+};
+// Contraseñas cifradas (AES-GCM) para que el administrador pueda verlas
+async function aesKey(cfg) {
+  const h = await crypto.subtle.digest("SHA-256", enc.encode(cfg.secret + "|claves"));
+  return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function encClave(cfg, txt) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(cfg), enc.encode(txt));
+  return b64u(iv) + "." + b64u(ct);
+}
+async function decClave(cfg, s) {
+  if (!s) return "";
+  try {
+    const [a, b] = s.split(".");
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64uBytes(a) }, await aesKey(cfg), fromB64uBytes(b));
+    return new TextDecoder().decode(pt);
+  } catch {
+    return "";
+  }
+}
+
 async function makeToken(cfg, payload) {
   const body = b64u(enc.encode(JSON.stringify({ ...payload, exp: Date.now() + 7 * 864e5 })));
   return body + "." + (await hmac(cfg.secret, body));
@@ -98,17 +123,33 @@ const DEFAULT_CFG = {
     2: ["Mayo", "Junio", "Julio - Agosto"],
     3: ["Septiembre", "Octubre", "Noviembre"],
   },
+  // Texto de "Tiempo" de cada plan mensual (el maestro lo puede cambiar al generar)
+  tiempos: {
+    1: ["Del 2 de febrero al 27 de febrero", "Del 2 de marzo al 3 de abril", "Del 6 de abril al 8 de mayo"],
+    2: ["", "", ""],
+    3: ["", "", ""],
+  },
+  // Objetivo holístico de nivel (texto oficial). Si queda vacío, la IA lo redacta.
+  objetivosNivel: {
+    Secundaria: "Formamos integralmente a las y los estudiantes con identidad cultural, valores sociocomunitarios, espiritualidad y consciencia crítica, articulando la educación científica, humanística, técnica, tecnológica y artística a través de procesos productivos de acuerdo a las vocaciones y potencialidades de las regiones en el marco de la descolonización, interculturalidad, y plurilingüismo, para que contribuyan a la conservación, protección de la Madre Tierra y salud comunitaria, la construcción de una sociedad democrática, inclusiva y libre de violencia.",
+    Primaria: "",
+    Inicial: "",
+  },
 };
 async function getCfg() {
   const c = await db().get("config", { type: "json" });
   if (!c) return null;
-  return { ...DEFAULT_CFG, ...c, ia: { ...DEFAULT_CFG.ia, ...(c.ia || {}) }, meses: { ...DEFAULT_CFG.meses, ...(c.meses || {}) } };
+  return {
+    ...DEFAULT_CFG, ...c, ia: { ...DEFAULT_CFG.ia, ...(c.ia || {}) }, meses: { ...DEFAULT_CFG.meses, ...(c.meses || {}) },
+    tiempos: { ...DEFAULT_CFG.tiempos, ...(c.tiempos || {}) }, objetivosNivel: { ...DEFAULT_CFG.objetivosNivel, ...(c.objetivosNivel || {}) },
+  };
 }
 const saveCfg = (c) => db().setJSON("config", c);
 function publicCfg(c) {
   return {
     nombreSistema: c.nombreSistema, pieSistema: c.pieSistema, whatsappAdmin: c.whatsappAdmin,
     moneda: c.moneda, precioCredito: c.precioCredito, regenGratis: c.regenGratis, meses: c.meses,
+    tiempos: c.tiempos, objetivosNivel: c.objetivosNivel,
   };
 }
 function claveIA(cfg) {
@@ -128,8 +169,17 @@ async function listUsers() {
   const all = await Promise.all(blobs.map((b) => db().get(b.key, { type: "json" })));
   return all.filter(Boolean);
 }
+const adminKey = (u) => `admins/${u}`;
+const getAdmin = (u) => db().get(adminKey(u), { type: "json" });
+async function listAdmins() {
+  const { blobs } = await db().list({ prefix: "admins/" });
+  return (await Promise.all(blobs.map((b) => db().get(b.key, { type: "json" })))).filter(Boolean);
+}
+async function usuarioOcupado(cfg, u) {
+  return u === cfg.admin.usuario || !!(await getUser(u)) || !!(await getAdmin(u));
+}
 const pubUser = (u) => {
-  const { hash, salt, ...r } = u;
+  const { hash, salt, claveEnc, ...r } = u;
   return r;
 };
 
@@ -313,19 +363,19 @@ async function collect(cfg, opts, send) {
 const SYSTEM_PDC = `Eres un asesor pedagógico experto del Sistema Educativo Plurinacional de Bolivia. Elaboras Planes de Desarrollo Curricular (PDC) mensuales de acuerdo con la Ley 070 "Avelino Siñani – Elizardo Pérez", el Modelo Educativo Sociocomunitario Productivo (MESCP) y el currículo actualizado del Subsistema de Educación Regular (Planes y Programas del Ministerio de Educación, 2023 en adelante).
 Reglas obligatorias:
 1. Escribe en español claro de Bolivia, sin modismos de otros países. Usa ejemplos, lugares, productos y situaciones de Bolivia y, si se indican, del departamento o municipio del maestro.
-2. Momentos del proceso formativo: PRÁCTICA, TEORÍA, VALORACIÓN y PRODUCCIÓN. Redacta las actividades en primera persona del plural (Observamos, Analizamos, Elaboramos...), concretas, viables en aula y propias del contenido de esa semana.
+2. Momentos del proceso de aprendizaje: PRÁCTICA, TEORÍA, PRODUCCIÓN y VALORACIÓN. Cada momento es UNA actividad redactada en primera persona del plural (Realizamos, Construimos, Elaboramos, Reflexionamos...), concreta, viable en aula, con el nombre de la dinámica o técnica cuando corresponda y propia de los contenidos de esa semana. La valoración suele ser una reflexión con preguntas (¿qué aprendimos...?, ¿para qué nos sirve...?).
 3. Criterios de evaluación en las dimensiones SER, SABER y HACER, con verbos en tercera persona (Demuestra, Explica, Elabora...), observables y relacionados con los contenidos del mes.
 4. PROHIBIDO repetir: ninguna actividad, estrategia, recurso, criterio o adaptación puede repetirse ni aparecer con otra redacción equivalente, ni dentro del mes, ni entre filas, ni respecto a lo ya usado en meses anteriores. Cada elemento debe nombrar o referirse al contenido concreto que trabaja.
-5. ADAPTACIONES CURRICULARES (no significativas): ajustes de acceso y de metodología (tiempo, agrupamiento, apoyos visuales o concretos, consignas segmentadas, tutoría entre pares, instrumentos de evaluación adaptados) que MANTIENEN el mismo contenido y objetivo. Cada fila corresponde a un contenido y sus estrategias deben ser exclusivas de ese contenido.
-6. ADAPTACIONES CURRICULARES SIGNIFICATIVAS: modifican elementos básicos del currículo (priorizan, simplifican o sustituyen contenidos, objetivos y criterios de evaluación) para estudiantes con discapacidad u otras necesidades educativas que lo requieran. También son específicas de cada contenido y coherentes con la necesidad indicada.
+5. ADAPTACIONES CURRICULARES (no significativas): estrategias de acceso y de metodología (fichas simplificadas, glosarios, organizadores gráficos guiados, tiempo adicional, tutoría entre pares, apoyos visuales o concretos, consignas por pasos) que MANTIENEN los mismos contenidos. Cada estrategia nombra el contenido o producto concreto del mes al que apoya; ninguna se repite.
+6. ADAPTACIONES CURRICULARES SIGNIFICATIVAS: para cada estudiante con discapacidad, talento extraordinario u otra necesidad, se adapta UN contenido del mes: la adaptación metodológica y los criterios SER, SABER y HACER ajustados a su necesidad. Cada fila usa un contenido distinto y una adaptación distinta.
 7. No inventes nombres de estudiantes. No incluyas datos personales.
 8. Responde ÚNICAMENTE con un objeto JSON válido, sin texto antes ni después y sin bloques de código.`;
 
 function describeNEE(p) {
   const t = (p.nee || []).join(", ");
   const d = (p.neeDetalle || "").trim();
-  if (!t && !d) return "No se especificó una necesidad concreta: plantea adaptaciones útiles para estudiantes con dificultades de aprendizaje y, en las significativas, para discapacidad intelectual leve.";
-  return `Necesidades educativas a considerar: ${t || "—"}.${d ? " Detalle del maestro: " + d : ""}`;
+  if (!t && !d) return "Necesidades educativas: no se especificaron; en las adaptaciones significativas usa 3 filas con necesidades distintas y frecuentes en aula (por ejemplo TDAH, TEA, talento extraordinario o dificultades de aprendizaje).";
+  return `Necesidades educativas del curso: ${t || "—"}.${d ? " Detalle del maestro: " + d : ""} En las adaptaciones significativas haz una fila por cada necesidad indicada.`;
 }
 
 function contextoComun(job, cfg) {
@@ -351,16 +401,17 @@ function contenidosDelMaestro(job) {
   return c && c.trim() ? c.trim() : "";
 }
 
+const txtList = (x) => [].concat(x || []).filter(Boolean);
 function resumenPrevio(job) {
   const out = [];
   job.meses.forEach((m, i) => {
     if (!m) return;
-    const sem = [...(m.semanas || []).map((s) => s.contenido), ...(m.contenidos_mes || [])].filter(Boolean);
-    const act = (m.semanas || []).flatMap((s) => [...(s.practica || []), ...(s.produccion || [])]).slice(0, 10);
-    const ad = (m.adaptaciones || []).flatMap((a) => a.estrategias || []).slice(0, 8);
-    const ads = (m.adaptaciones_significativas || []).flatMap((a) => a.actividades || []).slice(0, 8);
+    const cont = [...(m.semanas || []).flatMap((s) => txtList(s.contenidos || s.contenido)), ...txtList(m.contenidos_mes)];
+    const act = (m.semanas || []).flatMap((s) => [s.practica, s.teoria, s.produccion, s.valoracion].flatMap(txtList)).slice(0, 16);
+    const ad = txtList(m.adaptaciones).map((x) => (typeof x === "string" ? x : JSON.stringify(x))).slice(0, 6);
+    const ads = (m.adaptaciones_significativas || []).map((a) => `${a.discapacidad || ""}: ${a.adaptacion || ""}`).slice(0, 6);
     const gen = m.bloques ? JSON.stringify(m.bloques).slice(0, 1200) : "";
-    out.push(`Mes ${i + 1} ya elaborado. Contenidos: ${sem.join("; ")}. Actividades usadas: ${act.join(" | ")}. Adaptaciones usadas: ${ad.join(" | ")}. Adaptaciones significativas usadas: ${ads.join(" | ")}. ${gen}`);
+    out.push(`Mes ${i + 1} ya elaborado. Contenidos: ${cont.join("; ")}. Actividades usadas: ${act.join(" | ")}. Adaptaciones usadas: ${ad.join(" | ")}. Adaptaciones significativas usadas: ${ads.join(" | ")}. ${gen}`);
   });
   return out.join("\n");
 }
@@ -388,16 +439,16 @@ function promptMes(job, m, cfg) {
 
   parts.push(ac || acs ? describeNEE(p) : "");
 
+  const objNivelCfg = (cfg.objetivosNivel || {})[p.nivel] || "";
   const esquemaComun = m === 0
-    ? `"distribucion": [["contenidos mes 1"],["contenidos mes 2"],["contenidos mes 3"]],
-  "perfil_salida": "perfil de salida del año de escolaridad para esta área",
-  "psp": "título breve del Proyecto Socioproductivo",`
+    ? `"distribucion": [["contenidos del mes 1"],["contenidos del mes 2"],["contenidos del mes 3"]],${objNivelCfg ? "" : `
+  "objetivo_nivel": "objetivo holístico del nivel ${p.nivel} según el currículo del Ministerio de Educación (un párrafo)",`}`
     : "";
   const esquemaAC = ac
-    ? `"adaptaciones": [ { "contenido": "contenido de la semana (una fila por semana)", "estrategias": ["2 o 3 estrategias metodológicas exclusivas de ese contenido"], "recursos": ["2 apoyos o materiales específicos"], "evaluacion": ["1 o 2 formas de evaluación adaptada"] } ]`
+    ? `"adaptaciones": ["3 o 4 estrategias de adaptación curricular, cada una ligada a un contenido o producto concreto de este mes"]`
     : "";
   const esquemaACS = acs
-    ? `"adaptaciones_significativas": [ { "contenido_adaptado": "contenido priorizado o simplificado (una fila por semana)", "objetivo": "objetivo adaptado", "actividades": ["2 o 3 actividades exclusivas de ese contenido"], "recursos": ["2 recursos"], "evaluacion": ["1 o 2 criterios adaptados"] } ]`
+    ? `"adaptaciones_significativas": [ { "contenido": "un contenido del mes (distinto en cada fila)", "discapacidad": "NECESIDAD EN MAYÚSCULAS (ej.: TDAH, TEA, TALENTO EXTRAORDINARIO, DISCAPACIDAD AUDITIVA)", "adaptacion": "adaptación metodológica concreta en primera persona del plural", "ser": "criterio SER adaptado", "saber": "criterio SABER adaptado", "hacer": "criterio HACER adaptado" } ]`
     : "";
 
   if (job.formato && job.formato.tipo === "personalizado") {
@@ -427,15 +478,13 @@ Devuelve este JSON:
     parts.push(`\nDevuelve este JSON (formato oficial del PDC):
 {
   ${esquemaComun}
-  "objetivo": "objetivo de aprendizaje del mes (holístico, con relación al PSP)",
+  "objetivo": "objetivo de aprendizaje del mes en tercera persona (Comprende..., analiza..., relaciona... con situaciones de su contexto), que abarque todos los contenidos del mes",
   "semanas": [   // exactamente ${sem} elementos, uno por semana
-    { "contenido": "contenido principal de la semana", "subcontenidos": ["2 o 3 subtemas"],
-      "practica": ["2 actividades"], "teoria": ["2 actividades"], "valoracion": ["1 o 2 actividades"], "produccion": ["1 o 2 actividades"],
-      "recursos": ["3 recursos o materiales"], "periodos": "número de periodos de la semana" }
+    { "contenidos": ["2 a 4 contenidos o subtemas de la semana, como en los Planes y Programas"],
+      "practica": "una actividad de práctica", "teoria": "una actividad de teoría", "produccion": "una actividad de producción", "valoracion": "una actividad de valoración (reflexión con preguntas)",
+      "recursos": ["4 a 6 recursos o materiales concretos de esa semana"] }
   ],
-  "criterios": { "ser": ["2 criterios"], "saber": ["2 o 3 criterios"], "hacer": ["2 o 3 criterios"] },
-  "producto": "producto tangible o intangible del mes",
-  "bibliografia": ["2 o 3 referencias (Ministerio de Educación de Bolivia u otras reales)"]${esquemaAC ? ",\n  " + esquemaAC : ""}${esquemaACS ? ",\n  " + esquemaACS : ""}
+  "criterios": { "ser": ["2 criterios"], "saber": ["3 criterios"], "hacer": ["3 criterios"] }${esquemaAC ? ",\n  " + esquemaAC : ""}${esquemaACS ? ",\n  " + esquemaACS : ""}
 }`);
   }
   parts.push("Recuerda: nada repetido, todo ligado al contenido de cada semana. Solo JSON.");
@@ -479,9 +528,9 @@ function sim(a, b) {
 }
 function esRepetitivo(data) {
   const grupos = [];
-  const filas = (arr, campos) => (arr || []).map((r) => campos.flatMap((c) => [].concat(r[c] || [])));
+  const filas = (arr, campos) => (arr || []).map((r) => (typeof r === "string" ? [r] : campos.flatMap((c) => [].concat(r[c] || []))));
   grupos.push(filas(data.adaptaciones, ["estrategias", "evaluacion"]));
-  grupos.push(filas(data.adaptaciones_significativas, ["actividades", "evaluacion"]));
+  grupos.push(filas(data.adaptaciones_significativas, ["adaptacion", "actividades"]));
   grupos.push(filas(data.semanas, ["practica", "teoria", "valoracion", "produccion"]));
   for (const g of grupos) {
     for (let i = 0; i < g.length; i++)
@@ -511,27 +560,31 @@ async function* demoStream(prompt) {
   const ev = ["Lista de cotejo con indicadores básicos de {t}", "Preguntas orales de respuesta corta sobre {t}", "Portafolio con evidencias de {t}", "Rúbrica simplificada para {t}"];
   const fx = (arr, i, tt) => V(arr, i).replace("{t}", tt.toLowerCase());
   const out = {
-    objetivo: `Fortalecemos los valores de respeto y reciprocidad analizando ${t(0).toLowerCase()} mediante la investigación en el contexto, para promover acciones de cuidado en la comunidad (${mes}).`,
+    objetivo: `Comprende ${t(0).toLowerCase()} y ${t(1).toLowerCase()}, analiza sus características y las relaciona con situaciones de su contexto (${mes}).`,
     semanas: Array.from({ length: sem }, (_, i) => ({
-      contenido: t(i),
-      subcontenidos: [`Características de ${t(i).toLowerCase()}`, `Importancia en el municipio`],
-      practica: [fx(pr, i * 2, t(i)), fx(pr, i * 2 + 1, t(i))],
-      teoria: [fx(te, i * 2, t(i)), fx(te, i * 2 + 1, t(i))],
-      valoracion: [fx(va, i, t(i))],
-      produccion: [fx(pd, i, t(i))],
-      recursos: [`Fotografías del contexto`, `Texto guía`, `Papelógrafos`].map((r, k) => k === i % 3 ? r + " sobre " + t(i).toLowerCase() : r),
-      periodos: "4",
+      contenidos: [t(i), `Características de ${t(i).toLowerCase()}`, `Importancia de ${t(i).toLowerCase()} en el municipio`],
+      practica: fx(pr, i, t(i)),
+      teoria: fx(te, i, t(i)),
+      produccion: fx(pd, i, t(i)),
+      valoracion: fx(va, i, t(i)) + ": ¿qué aprendimos y para qué nos sirve?",
+      recursos: [`Fotografías de ${t(i).toLowerCase()}`, "Papelógrafo", ["Texto guía", "Fichas de trabajo", "Proyector", "Cartulinas"][i % 4], ["Marcadores", "Mapas", "Video corto", "Material reciclado"][i % 4]],
     })),
-    criterios: { ser: ["Demuestra respeto en el trabajo en equipo.", "Asume responsabilidad con sus tareas."], saber: ["Explica las características de los temas del mes.", "Relaciona los contenidos con su entorno."], hacer: ["Elabora afiches y mapas conceptuales.", "Presenta su trabajo de forma ordenada."] },
-    producto: `Álbum informativo de ${mes}`,
-    bibliografia: ["Ministerio de Educación (2023). Planes y Programas – Educación Secundaria Comunitaria Productiva. La Paz, Bolivia."],
+    criterios: {
+      ser: ["Demuestra responsabilidad y respeto al trabajar en equipo.", "Valora los saberes de su comunidad al analizar los temas del mes."],
+      saber: ["Explica las características principales de los contenidos del mes.", "Identifica ejemplos del contexto relacionados con los temas.", "Describe la importancia de los temas para su comunidad."],
+      hacer: ["Elabora organizadores gráficos con información pertinente.", "Analiza situaciones del contexto vinculándolas con lo aprendido.", "Presenta productos con argumentos claros y trabajo colaborativo."],
+    },
   };
-  if (primero) Object.assign(out, { distribucion: [[t(0), t(1)], [t(2), t(3)], [t(4), t(5)]], perfil_salida: "Aplica saberes y conocimientos del área en situaciones de su comunidad con responsabilidad.", psp: "Huertos escolares para una alimentación sana" });
-  if (ac) out.adaptaciones = out.semanas.map((s, i) => ({ contenido: s.contenido, estrategias: [fx(es, i, s.contenido), fx(es, i + 3, s.contenido)], recursos: [`Tarjetas ilustradas de ${s.contenido.toLowerCase()}`], evaluacion: [fx(ev, i, s.contenido)] }));
-  if (acs) out.adaptaciones_significativas = out.semanas.map((s, i) => ({ contenido_adaptado: `${s.contenido} (nociones básicas)`, objetivo: `Identifica dos elementos de ${s.contenido.toLowerCase()}`, actividades: [fx(pr, i + 3, s.contenido)], recursos: [`Material concreto de ${s.contenido.toLowerCase()}`], evaluacion: [fx(ev, i + 2, s.contenido)] }));
+  if (primero) Object.assign(out, { distribucion: [[t(0), t(1)], [t(2), t(3)], [t(4), t(5)]] });
+  if (primero && prompt.includes('"objetivo_nivel"')) out.objetivo_nivel = "Objetivo holístico de nivel de demostración: formamos integralmente a las y los estudiantes con valores sociocomunitarios.";
+  if (ac) out.adaptaciones = Array.from({ length: 3 }, (_, i) => fx(es, i * 2 + mes.length, t(i)) + ".");
+  if (acs) {
+    const nee = ["TALENTO EXTRAORDINARIO", "TDAH", "TEA"];
+    out.adaptaciones_significativas = nee.map((n, i) => ({ contenido: t(i + 1), discapacidad: n, adaptacion: fx(es, i + 1, t(i + 1)) + ".", ser: `Participa con respeto en las actividades de ${t(i + 1).toLowerCase()}.`, saber: `Reconoce ideas básicas de ${t(i + 1).toLowerCase()} con apoyo.`, hacer: `Completa un organizador sobre ${t(i + 1).toLowerCase()} por partes.` }));
+  }
   const base = out;
   if (prompt.includes("SU PROPIO FORMATO")) {
-    const ids = [...prompt.matchAll(/^\s*"(b\d+|[a-z_0-9]+)": (\[|")/gm)].map((x) => x[1]).filter((x) => !["distribucion", "perfil_salida", "psp", "objetivo", "contenidos_mes", "datos_extra", "adaptaciones", "adaptaciones_significativas"].includes(x));
+    const ids = [...prompt.matchAll(/^\s*"(b\d+|[a-z_0-9]+)": (\[|")/gm)].map((x) => x[1]).filter((x) => !["distribucion", "perfil_salida", "psp", "objetivo", "objetivo_nivel", "contenidos_mes", "datos_extra", "adaptaciones", "adaptaciones_significativas"].includes(x));
     const bloques = {};
     for (const id of ids) {
       const line = prompt.split("\n").find((l) => l.includes(`"${id}":`)) || "";
@@ -589,14 +642,22 @@ async function route(req) {
       const salt = uid(16);
       cfg = { ...DEFAULT_CFG, secret: uid(40), admin: { usuario: usuario.trim().toLowerCase(), salt, hash: await hashPass(clave, salt) }, creado: nowISO() };
       await saveCfg(cfg);
-      return json({ ok: true, token: await makeToken(cfg, { u: cfg.admin.usuario, r: "admin" }), rol: "admin" });
+      return json({ ok: true, token: await makeToken(cfg, { u: cfg.admin.usuario, r: "admin", p: 1 }), rol: "admin" });
     }
     if (path === "/login" && M === "POST") {
       if (!cfg) return err("El sistema aún no fue instalado.", 400);
       const usuario = String(body.usuario || "").trim().toLowerCase();
       const clave = String(body.clave || "");
       if (usuario === cfg.admin.usuario && (await hashPass(clave, cfg.admin.salt)) === cfg.admin.hash)
-        return json({ token: await makeToken(cfg, { u: usuario, r: "admin" }), rol: "admin" });
+        return json({ token: await makeToken(cfg, { u: usuario, r: "admin", p: 1 }), rol: "admin" });
+      const ad = await getAdmin(usuario);
+      if (ad) {
+        if ((await hashPass(clave, ad.salt)) !== ad.hash) return err("Usuario o contraseña incorrectos.", 401);
+        if (!ad.activo) return err("Tu cuenta de administrador está suspendida.", 403);
+        ad.ultimoAcceso = nowISO();
+        await db().setJSON(adminKey(usuario), ad);
+        return json({ token: await makeToken(cfg, { u: usuario, r: "admin", p: 0 }), rol: "admin" });
+      }
       const u = await getUser(usuario);
       if (!u || (await hashPass(clave, u.salt)) !== u.hash) return err("Usuario o contraseña incorrectos.", 401);
       if (!u.activo) return err("Tu cuenta está suspendida. Comunícate con el administrador.", 403);
@@ -614,17 +675,74 @@ async function route(req) {
     // =================================================================
     if (seg[0] === "admin") {
       if (tok.r !== "admin") return err("Acceso solo para el administrador.", 403);
+      const principal = tok.u === cfg.admin.usuario;
+      let yoAdmin = null;
+      if (!principal) {
+        yoAdmin = await getAdmin(tok.u);
+        if (!yoAdmin || !yoAdmin.activo) return err("Tu cuenta de administrador no está activa.", 401);
+      }
+      const soloPrincipal = () => err("Solo el administrador principal puede hacer esto.", 403);
+
+      if (path === "/admin/yo" && M === "GET") {
+        return json({ usuario: tok.u, nombre: principal ? cfg.admin.nombre || "Administrador principal" : yoAdmin.nombre, principal });
+      }
+
+      // ----- Administradores (solo el principal) -----
+      if (seg[1] === "admins") {
+        if (!principal) return soloPrincipal();
+        if (!seg[2] && M === "GET") {
+          const list = await listAdmins();
+          const out = await Promise.all(list.map(async (a) => ({ ...pubUser(a), clave: await decClave(cfg, a.claveEnc) })));
+          return json({ admins: out.sort((a, b) => (b.creado || "").localeCompare(a.creado || "")), principal: { usuario: cfg.admin.usuario, nombre: cfg.admin.nombre || "Administrador principal" } });
+        }
+        if (!seg[2] && M === "POST") {
+          const nombre = String(body.nombre || "").trim();
+          if (!nombre) return err("El nombre es obligatorio.");
+          let base = (body.usuario || "").trim().toLowerCase().replace(/[^a-z0-9._]/g, "") || "adm." + slugUser(nombre);
+          let usuario = base, n = 1;
+          while (await usuarioOcupado(cfg, usuario)) usuario = base + ++n;
+          const clave = genPassword(), salt = uid(16);
+          const a = { usuario, nombre, celular: String(body.celular || "").replace(/\D/g, ""), salt, hash: await hashPass(clave, salt), claveEnc: await encClave(cfg, clave), activo: true, creado: nowISO(), ultimoAcceso: null };
+          await db().setJSON(adminKey(usuario), a);
+          return json({ admin: { ...pubUser(a), clave }, clave });
+        }
+        const a = seg[2] ? await getAdmin(seg[2]) : null;
+        if (!a) return err("Administrador no encontrado.", 404);
+        if (seg[3] === "reset" && M === "POST") {
+          const clave = genPassword();
+          a.salt = uid(16);
+          a.hash = await hashPass(clave, a.salt);
+          a.claveEnc = await encClave(cfg, clave);
+          await db().setJSON(adminKey(a.usuario), a);
+          return json({ admin: { ...pubUser(a), clave }, clave });
+        }
+        if (!seg[3] && M === "PUT") {
+          if (typeof body.nombre === "string" && body.nombre.trim()) a.nombre = body.nombre.trim();
+          if (typeof body.celular === "string") a.celular = body.celular.replace(/\D/g, "");
+          if (body.activo !== undefined) a.activo = !!body.activo;
+          await db().setJSON(adminKey(a.usuario), a);
+          return json({ admin: { ...pubUser(a), clave: await decClave(cfg, a.claveEnc) } });
+        }
+        if (!seg[3] && M === "DELETE") {
+          await db().delete(adminKey(a.usuario));
+          return json({ ok: true });
+        }
+        return err("Ruta no encontrada.", 404);
+      }
 
       if (path === "/admin/config" && M === "GET") {
         const ia = { ...cfg.ia, claves: Object.fromEntries(Object.entries(cfg.ia.claves || {}).map(([k, v]) => [k, v ? "••••" + String(v).slice(-4) : ""])) };
-        return json({ ...publicCfg(cfg), ia, adminUsuario: cfg.admin.usuario });
+        return json({ ...publicCfg(cfg), ia: principal ? ia : { proveedor: cfg.ia.proveedor, modelo: cfg.ia.modelo, claves: {} }, adminUsuario: tok.u, principal, iaLista: cfg.ia.proveedor === "demo" || !!claveIA(cfg) });
       }
       if (path === "/admin/config" && M === "PUT") {
+        if (!principal) return soloPrincipal();
         const b = body;
         for (const k of ["nombreSistema", "pieSistema", "whatsappAdmin", "moneda"]) if (typeof b[k] === "string") cfg[k] = b[k].trim();
         if (b.precioCredito !== undefined) cfg.precioCredito = Math.max(0, Number(b.precioCredito) || 0);
         if (b.regenGratis !== undefined) cfg.regenGratis = Math.max(0, Math.min(20, parseInt(b.regenGratis) || 0));
         if (b.meses) for (const t of [1, 2, 3]) if (Array.isArray(b.meses[t]) && b.meses[t].length === 3) cfg.meses[t] = b.meses[t].map((x) => String(x).trim() || "Mes");
+        if (b.tiempos) { cfg.tiempos = { ...cfg.tiempos }; for (const t of [1, 2, 3]) if (Array.isArray(b.tiempos[t]) && b.tiempos[t].length === 3) cfg.tiempos[t] = b.tiempos[t].map((x) => String(x || "").trim()); }
+        if (b.objetivosNivel) { cfg.objetivosNivel = { ...cfg.objetivosNivel }; for (const n of ["Inicial", "Primaria", "Secundaria"]) if (typeof b.objetivosNivel[n] === "string") cfg.objetivosNivel[n] = b.objetivosNivel[n].trim(); }
         if (b.ia) {
           cfg.ia.proveedor = b.ia.proveedor || cfg.ia.proveedor;
           cfg.ia.modelo = (b.ia.modelo || cfg.ia.modelo).trim();
@@ -636,14 +754,17 @@ async function route(req) {
         return json({ ok: true });
       }
       if (path === "/admin/clave" && M === "POST") {
-        if ((await hashPass(body.actual || "", cfg.admin.salt)) !== cfg.admin.hash) return err("La contraseña actual no es correcta.");
+        const rec = principal ? cfg.admin : yoAdmin;
+        if ((await hashPass(body.actual || "", rec.salt)) !== rec.hash) return err("La contraseña actual no es correcta.");
         if (!body.nueva || body.nueva.length < 6) return err("La nueva contraseña debe tener al menos 6 caracteres.");
-        cfg.admin.salt = uid(16);
-        cfg.admin.hash = await hashPass(body.nueva, cfg.admin.salt);
-        await saveCfg(cfg);
+        rec.salt = uid(16);
+        rec.hash = await hashPass(body.nueva, rec.salt);
+        if (principal) await saveCfg(cfg);
+        else { rec.claveEnc = await encClave(cfg, body.nueva); await db().setJSON(adminKey(rec.usuario), rec); }
         return json({ ok: true });
       }
       if (path === "/admin/ia/probar" && M === "POST") {
+        if (!principal) return soloPrincipal();
         const prov = body.proveedor || cfg.ia.proveedor;
         const test = { ...cfg, ia: { ...cfg.ia, proveedor: prov, modelo: body.modelo || cfg.ia.modelo, claves: { ...cfg.ia.claves } } };
         if (body.clave && !body.clave.startsWith("••••")) test.ia.claves[prov] = body.clave.trim();
@@ -674,20 +795,21 @@ async function route(req) {
 
       // ----- Maestros -----
       if (path === "/admin/maestros" && M === "GET") {
-        const us = (await listUsers()).map(pubUser).sort((a, b) => (b.creado || "").localeCompare(a.creado || ""));
-        return json({ maestros: us });
+        const list = await listUsers();
+        const us = await Promise.all(list.map(async (u) => ({ ...pubUser(u), clave: await decClave(cfg, u.claveEnc) })));
+        return json({ maestros: us.sort((a, b) => (b.creado || "").localeCompare(a.creado || "")) });
       }
       if (path === "/admin/maestros" && M === "POST") {
         const nombre = String(body.nombre || "").trim();
         if (!nombre) return err("El nombre del maestro es obligatorio.");
         let base = (body.usuario || "").trim().toLowerCase().replace(/[^a-z0-9._]/g, "") || slugUser(nombre);
         let username = base, n = 1;
-        while ((await getUser(username)) || username === cfg.admin.usuario) username = base + (++n > 1 ? n : "");
+        while (await usuarioOcupado(cfg, username)) username = base + (++n > 1 ? n : "");
         const clave = genPassword();
         const salt = uid(16);
         const u = {
           username, nombre, celular: String(body.celular || "").replace(/\D/g, ""), ue: String(body.ue || "").trim(),
-          salt, hash: await hashPass(clave, salt), creditos: 0, activo: true, creado: nowISO(), ultimoAcceso: null,
+          salt, hash: await hashPass(clave, salt), claveEnc: await encClave(cfg, clave), creditos: 0, activo: true, creado: nowISO(), ultimoAcceso: null, creadoPor: tok.u,
           generados: 0, perfil: { maestro: nombre, unidad_educativa: String(body.ue || "").trim() },
         };
         await saveUser(u);
@@ -696,9 +818,9 @@ async function route(req) {
           const monto = body.monto !== undefined && body.monto !== "" ? Number(body.monto) : cred * cfg.precioCredito;
           u.creditos += cred;
           await saveUser(u);
-          await pushMonthly("ventas", { id: uid(), fecha: nowISO(), username, nombre, creditos: cred, monto, metodo: body.metodo || "Efectivo", nota: "Créditos iniciales", tipo: monto > 0 ? "venta" : "bonificacion" });
+          await pushMonthly("ventas", { id: uid(), fecha: nowISO(), username, nombre, creditos: cred, monto, metodo: body.metodo || "Efectivo", nota: "Créditos iniciales", tipo: monto > 0 ? "venta" : "bonificacion", admin: tok.u });
         }
-        return json({ maestro: pubUser(u), clave });
+        return json({ maestro: { ...pubUser(u), clave }, clave });
       }
       if (seg[1] === "maestros" && seg[2]) {
         const u = await getUser(seg[2]);
@@ -707,8 +829,9 @@ async function route(req) {
           const clave = genPassword();
           u.salt = uid(16);
           u.hash = await hashPass(clave, u.salt);
+          u.claveEnc = await encClave(cfg, clave);
           await saveUser(u);
-          return json({ maestro: pubUser(u), clave });
+          return json({ maestro: { ...pubUser(u), clave }, clave });
         }
         if (!seg[3] && M === "PUT") {
           for (const k of ["nombre", "ue"]) if (typeof body[k] === "string") u[k] = body[k].trim();
@@ -737,7 +860,7 @@ async function route(req) {
         if (u.creditos + cred < 0) return err(`El maestro solo tiene ${u.creditos} créditos.`);
         u.creditos += cred;
         await saveUser(u);
-        const rec = { id: uid(), fecha: nowISO(), username: u.username, nombre: u.nombre, creditos: cred, monto, metodo: tipo === "venta" ? body.metodo || "Efectivo" : "—", nota: String(body.nota || "").slice(0, 200), tipo };
+        const rec = { id: uid(), fecha: nowISO(), username: u.username, nombre: u.nombre, creditos: cred, monto, metodo: tipo === "venta" ? body.metodo || "Efectivo" : "—", nota: String(body.nota || "").slice(0, 200), tipo, admin: tok.u };
         await pushMonthly("ventas", rec);
         return json({ maestro: pubUser(u), venta: rec });
       }
@@ -802,6 +925,7 @@ async function route(req) {
       if (!body.nueva || body.nueva.length < 6) return err("La nueva contraseña debe tener al menos 6 caracteres.");
       me.salt = uid(16);
       me.hash = await hashPass(body.nueva, me.salt);
+      me.claveEnc = await encClave(cfg, body.nueva);
       await saveUser(me);
       return json({ ok: true });
     }
@@ -890,7 +1014,7 @@ async function route(req) {
 
       if (!seg[2] && M === "GET") {
         let estilo = job.formato?.estilo;
-        return json({ job: { ...job, formato: { ...job.formato, estilo } }, meses: cfg.meses, perfil: me.perfil });
+        return json({ job: { ...job, formato: { ...job.formato, estilo } }, meses: cfg.meses, tiempos: cfg.tiempos, objetivosNivel: cfg.objetivosNivel, perfil: me.perfil });
       }
       if (!seg[2] && M === "DELETE") {
         await db().delete(key);
@@ -938,7 +1062,7 @@ async function route(req) {
             return;
           }
           if (m === 0) {
-            fresh.comun = { distribucion: data.distribucion || [], perfil_salida: data.perfil_salida || "", psp: job.params.psp || data.psp || "" };
+            fresh.comun = { distribucion: data.distribucion || [], perfil_salida: data.perfil_salida || "", psp: job.params.psp || data.psp || "", objetivo_nivel: data.objetivo_nivel || "" };
           }
           fresh.meses[m] = data;
           await db().setJSON(key, fresh);
